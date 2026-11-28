@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -27,15 +27,13 @@ try {
   // still come from its locked npm installation, through nodePaths.
   await cp(join(source, "src"), join(work, "src"), { recursive: true });
   await cp(join(source, "helper"), join(work, "helper"), { recursive: true });
-  for (const file of ["src/amhelper.ts", "src/playback.ts"]) {
-    const path = join(work, file);
-    await writeFile(path, (await readFile(path, "utf8")).replaceAll("\r\n", "\n"));
-  }
+  const playback = join(work, "src/playback.ts");
+  await writeFile(playback, (await readFile(playback, "utf8")).replaceAll("\r\n", "\n"));
   execFileSync("git", ["apply", "--check", join(root, "patches/mygo-helper-only.patch")], { cwd: work });
   execFileSync("git", ["apply", join(root, "patches/mygo-helper-only.patch")], { cwd: work });
   await build({
     stdin: {
-      contents: 'export { stream, resetPlayback } from "./src/playback.ts";',
+      contents: 'export { resolveAAC, soundCheck, uploadLink } from "./src/playback.ts";',
       resolveDir: work,
       sourcefile: "mygo-playback-entry.ts",
       loader: "ts",
@@ -51,20 +49,25 @@ try {
     legalComments: "inline",
   });
   const bundled = await readFile(join(work, "mygo-playback.mjs"), "utf8");
-  if (bundled.includes('"-listen"') || bundled.includes("async function serve(")) {
-    throw new Error("The single-connection ffmpeg fallback must not be bundled");
-  }
-  const targets = [["windows", "amd64", "amhelper.exe"], ["darwin", "arm64", "amhelper"]];
+  const targets = [
+    ["windows", "amd64", "amhelper.exe"],
+    ["darwin", "arm64", "amhelper"],
+    ["linux", "amd64", "amhelper-linux-x64"],
+  ];
   for (const [GOOS, GOARCH, name] of targets) {
     execFileSync(go, ["build", "-trimpath", "-ldflags=-s -w -buildid=", "-o", join(work, name), "."], {
       cwd: join(work, "helper"), stdio: "inherit", env: { ...goEnv, GOOS, GOARCH },
     });
   }
-  // Publish build outputs only after both targets succeed.
+  // Publish build outputs only after all targets succeed.
   await mkdir(join(plugin, "bin"), { recursive: true });
   await writeFile(join(plugin, "mygo-playback.mjs"), bundled);
-  for (const [, , name] of targets) await cp(join(work, name), join(plugin, "bin", name));
-  console.log(`Built MyGo playback and Windows x64/macOS arm64 helpers from ${commit}; ${goVersion}`);
+  for (const [os, , name] of targets) {
+    const target = join(plugin, "bin", name);
+    await cp(join(work, name), target);
+    await chmod(target, os === "windows" ? 0o644 : 0o755);
+  }
+  console.log(`Built MyGo playback and Windows x64, macOS arm64 and Linux x64 helpers from ${commit}; ${goVersion}`);
 } finally {
   if (dirname(work) !== resolve(tmpdir()) || !basename(work).startsWith("ypm-mygo-build-")) {
     throw new Error("Refusing to remove an unexpected build directory");

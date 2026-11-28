@@ -1,5 +1,3 @@
-import { resetPlayback } from "./mygo-playback.mjs";
-
 const webOrigin = "https://music.apple.com";
 const apiOrigin = "https://amp-api.music.apple.com";
 const userAgent =
@@ -8,6 +6,10 @@ const sessionKey = "appleMusicAccount";
 const developerTokenKey = "appleMusicDeveloperToken";
 const givenTokenKey = "appleMusicGivenToken";
 const profileKey = "appleMusicProfile";
+const playbackEndpoints = new Map([
+  ["playback", "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback"],
+  ["license", "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"],
+]);
 const storefrontPath = "/v1/me/storefront";
 const profileKept = 24 * 60 * 60 * 1000;
 
@@ -15,6 +17,11 @@ let loginAttempt = 0;
 let developerTokenValue = "";
 let developerTokenRefresh;
 let forgetLibrary = () => {};
+let resetPlayback = () => {};
+
+export function setPlaybackResetter(reset) {
+  resetPlayback = reset;
+}
 
 export function setLibraryResetter(reset) {
   forgetLibrary = typeof reset === "function" ? reset : () => {};
@@ -180,8 +187,7 @@ function checkedApiPath(path) {
   return url;
 }
 
-async function appleRequest(path, token, userToken, options = {}) {
-  const url = checkedApiPath(path);
+async function appleRequest(url, token, userToken, options = {}) {
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -190,10 +196,10 @@ async function appleRequest(path, token, userToken, options = {}) {
     "User-Agent": userAgent,
     Accept: "application/json",
   };
-  if (userToken) headers["media-user-token"] = userToken;
+  if (userToken) headers[options.userHeader ?? "media-user-token"] = userToken;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
 
-  const response = await fetch(url.href, {
+  const response = await fetch(url, {
     method,
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -230,15 +236,13 @@ function readStorefront(result) {
 
 async function verifySession(userToken) {
   const token = await developerToken();
-  const result = await appleRequest(storefrontPath, token, userToken);
+  const result = await appleRequest(checkedApiPath(storefrontPath).href, token, userToken);
   return readStorefront(result);
 }
 
 function clearSessionStorage() {
   host.storage.remove(sessionKey);
   host.storage.remove(profileKey);
-  host.storage.remove("mediaUserToken");
-  host.storage.remove("resolved");
   resetPlayback();
   forgetLibrary();
 }
@@ -282,8 +286,8 @@ async function rememberProfile(session) {
   if (kept?.id === session.id && Date.now() - kept.at < profileKept) return;
 
   const [social, own] = await Promise.all([
-    requestForSession(session.id, "/v1/me/social-profile").catch(() => null),
-    requestForSession(session.id, "/v1/me/account").catch(() => null),
+    personalRequest(session.id, "/v1/me/social-profile").catch(() => null),
+    personalRequest(session.id, "/v1/me/account").catch(() => null),
   ]);
   const attributes = social?.data?.[0]?.attributes;
   const name = attributes?.name?.trim();
@@ -307,7 +311,7 @@ export async function account() {
   const session = savedSession();
   if (!session) return null;
   try {
-    const storefront = readStorefront(await requestForSession(session.id, storefrontPath));
+    const storefront = readStorefront(await personalRequest(session.id, storefrontPath));
     if (savedSession()?.id !== session.id) return null;
     if (storefront !== session.storefront) {
       const latest = currentSession(session.id);
@@ -404,22 +408,41 @@ export function signOut() {
   clearSessionStorage();
 }
 
-async function requestForSession(id, path, options = {}) {
+async function requestForSession(id, url, options = {}) {
   let session = currentSession(id);
-  let token = await developerToken(false, session.developerToken ?? "");
+  const token = await developerToken(false, session.developerToken ?? "");
+  currentSession(id);
   let result;
   try {
-    result = await appleRequest(path, token, session.userToken, options);
+    result = await appleRequest(url, token, session.userToken, options);
   } catch (err) {
     if (err.status !== 401) throw err;
 
     session = currentSession(id);
     const refreshed = await developerToken(true, token);
     currentSession(id);
-    result = await appleRequest(path, refreshed, session.userToken, options);
+    result = await appleRequest(url, refreshed, session.userToken, options);
   }
   currentSession(id);
   return result;
+}
+
+async function personalRequest(id, path, options) {
+  return requestForSession(id, checkedApiPath(path).href, options);
+}
+
+export function playbackClient() {
+  const session = savedSession();
+  if (!session?.userToken) throw error("signIn", "Sign in to play Apple Music songs.");
+  return {
+    id: session.id,
+    check() { currentSession(session.id); },
+    request(endpoint, body) {
+      const url = playbackEndpoints.get(endpoint);
+      if (!url) throw error("failed", "Apple Music returned an invalid API link.");
+      return requestForSession(session.id, url, { body, userHeader: "X-Apple-Music-User-Token" });
+    },
+  };
 }
 
 export function personalClient() {
@@ -428,19 +451,19 @@ export function personalClient() {
   return {
     storefront: session.storefront,
     get(path) {
-      return requestForSession(session.id, path);
+      return personalRequest(session.id, path);
     },
     post(path, body) {
-      return requestForSession(session.id, path, { method: "POST", body });
+      return personalRequest(session.id, path, { method: "POST", body });
     },
     put(path, body) {
-      return requestForSession(session.id, path, { method: "PUT", body });
+      return personalRequest(session.id, path, { method: "PUT", body });
     },
     patch(path, body) {
-      return requestForSession(session.id, path, { method: "PATCH", body });
+      return personalRequest(session.id, path, { method: "PATCH", body });
     },
     delete(path, params) {
-      return requestForSession(session.id, params ? `${path}?${new URLSearchParams(params)}` : path, {
+      return personalRequest(session.id, params ? `${path}?${new URLSearchParams(params)}` : path, {
         method: "DELETE",
       });
     },
@@ -452,12 +475,13 @@ export function hasSession() {
 }
 
 export async function publicCatalog(path) {
+  const url = checkedApiPath(path).href;
   let token = await developerToken();
   try {
-    return await appleRequest(path, token, "");
+    return await appleRequest(url, token, "");
   } catch (err) {
     if (err.status !== 401) throw err;
     token = await developerToken(true, token);
-    return appleRequest(path, token, "");
+    return appleRequest(url, token, "");
   }
 }

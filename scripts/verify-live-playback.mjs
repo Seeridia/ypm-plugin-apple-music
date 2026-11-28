@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 const plugin = resolve(import.meta.dirname, "../plugin");
 const appData = process.platform === "win32" ? (process.env.APPDATA ?? join(homedir(), "AppData/Roaming"))
@@ -19,12 +19,10 @@ const children = new Set();
 let helpersStarted = 0;
 
 function runProgram(command, args) {
-  assert.match(command, /^bin\/amhelper(?:\.exe)?$/, "Playback must use the bundled helper");
+  assert.match(command, /^bin\/amhelper(?:\.exe|-linux-x64)?$/, "Playback must use the bundled helper");
   helpersStarted++;
-  const executable = !isAbsolute(command) ? join(plugin, command) : command;
-  const child = spawn(executable, args, { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(join(plugin, command), args, { stdio: ["pipe", "pipe", "ignore"] });
   children.add(child);
-  let stderr = "";
   let pending = "";
   const lines = [];
   const readers = [];
@@ -32,8 +30,6 @@ function runProgram(command, args) {
   child.on("error", () => {}); // The close event completes pending reads after spawn failure.
   child.stdin.on("error", () => {});
   child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (part) => { stderr += part; });
   child.stdout.on("data", (part) => {
     pending += part;
     let at;
@@ -52,10 +48,8 @@ function runProgram(command, args) {
   }));
   return {
     write: (text) => child.stdin.write(text),
-    closeStdin: () => child.stdin.end(),
     readLine: () => lines.length ? Promise.resolve(lines.shift()) : ended ? Promise.resolve(null) : new Promise((accept) => readers.push(accept)),
     wait: () => finished,
-    errorOutput: () => stderr,
     kill: () => child.kill(),
   };
 }
@@ -91,17 +85,20 @@ async function readResponse(response) {
 
 let resetPlayback;
 try {
-  ({ resetPlayback } = await import(new URL("../plugin/mygo-playback.mjs", import.meta.url)));
+  // Resolve a fresh song through the same account used by the host.
+  storage.delete("appleMusicPlaybackCache");
+  ({ resetPlayback } = await import(new URL("../plugin/playback.mjs", import.meta.url)));
   const api = await import(new URL("../plugin/index.mjs", import.meta.url));
+  assert.ok(await api.account(), "Expected the existing Apple Music account to stay signed in");
   const result = await api.search({ query: "One More Time", kind: "tracks" });
   const song = result.tracks.find((track) => !track.unavailable);
   assert.ok(song, "Search returned no playable song");
   const streams = await Promise.all(Array.from({ length: 4 }, () => api.stream({ id: song.id, quality: "high" })));
   const audio = streams[0];
   assert.equal(helpersStarted, 1, "Concurrent streams must share one helper");
-  for (const stream of streams) assert.equal(stream.url, audio.url);
+  assert.ok(streams.every(({ url }) => url === audio.url), "Concurrent streams must share the audio URL");
   assert.equal(audio.type, "m4a");
-  assert.match(audio.url, /^http:\/\/127\.0\.0\.1:\d+\//);
+  assert.ok(/^http:\/\/127\.0\.0\.1:\d+\//.test(audio.url), "Expected a loopback audio URL");
   const first = await readAudio(audio.url);
   const second = await readAudio(audio.url);
   const parallel = await Promise.all([readAudio(audio.url), readAudio(audio.url)]);

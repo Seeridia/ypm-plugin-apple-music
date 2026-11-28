@@ -6,9 +6,9 @@
 
 ## MyGo Apple Music
 
-播放模块 `plugin/mygo-playback.mjs`、macOS Apple Silicon 播放助手 `plugin/bin/amhelper` 和 Windows x64 播放助手 `plugin/bin/amhelper.exe` 基于 [MyGo Apple Music b5e4f25](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，采用 AGPL-3.0-only。对应源码为该版本的 `src/playback.ts`、其依赖及 `helper/`。本仓库的 `patches/mygo-helper-only.patch` 修改了 TypeScript 播放适配：统一使用多连接助手、校验启动握手、清理失败状态，以及在退出登录或切换账号后拒绝旧请求。Go 助手源码未修改。
+播放模块 `plugin/mygo-playback.mjs`、macOS Apple Silicon 播放助手 `plugin/bin/amhelper`、Windows x64 播放助手 `plugin/bin/amhelper.exe` 和 Linux x64 播放助手 `plugin/bin/amhelper-linux-x64` 基于 [MyGo Apple Music b5e4f25](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，采用 AGPL-3.0-only。对应源码为该版本的 `src/playback.ts`、其依赖及 `helper/`。本仓库的 `patches/mygo-helper-only.patch` 保留 TypeScript 的 AAC 和个人上传解析，并将 Go 助手的入口限定为 AAC 和上传路由。YesPlayMusic 的账号接入与播放生命周期由 `plugin/account.mjs` 和 `plugin/playback.mjs` 管理。
 
-重建时，检出上述完整提交并保持上游已跟踪文件无修改，在上游目录运行 `npm ci`，安装 Go **1.27.3**，再在本仓库运行 `node scripts/build-mygo-playback.mjs /path/to/mygo-music-apple-music`。可用环境变量 `GO_BINARY` 指定 Go 可执行文件路径。构建脚本在系统临时目录的源码副本应用补丁，校验固定提交与工具链，然后以 `CGO_ENABLED=0`、`-trimpath`、`-ldflags=-s -w -buildid=` 构建 `windows/amd64` 和 `darwin/arm64`。两个目标均成功后才更新仓库中的产物；上游目录不会被修改。运行插件不需要安装 Go。
+重建时，检出上述完整提交并保持上游已跟踪文件无修改，在上游目录运行 `npm ci`，安装 Go **1.27.3**，再在本仓库运行 `node scripts/build-mygo-playback.mjs /path/to/mygo-music-apple-music`。可用环境变量 `GO_BINARY` 指定 Go 可执行文件路径。构建脚本在系统临时目录的源码副本应用补丁，校验固定提交与工具链，然后以 `CGO_ENABLED=0`、`-trimpath`、`-ldflags=-s -w -buildid=` 构建 `windows/amd64`、`darwin/arm64` 和 `linux/amd64`。全部目标均成功后才更新仓库中的产物。构建期间只修改临时源码副本。运行插件不需要安装 Go。
 
 本插件的目录搜索、收藏、推荐、电台和歌词也参考了同一版本的 MyGo Apple Music 实现。
 

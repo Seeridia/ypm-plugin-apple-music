@@ -2,7 +2,6 @@ import { findCatalog, parseMusicLink } from "./catalog.mjs";
 import { error, hasSession } from "./account.mjs";
 import { personalStation } from "./browse.mjs";
 import { toItem, toTracks } from "./library.mjs";
-import { stream as mygoStream, resetPlayback } from "./mygo-playback.mjs";
 
 export { account, signIn, signOut } from "./account.mjs";
 export { addToPlaylist, album, artist, createPlaylist, library, playlist, playlists } from "./library.mjs";
@@ -10,6 +9,7 @@ export { suggest } from "./catalog.mjs";
 export { browse, home, recent, station } from "./browse.mjs";
 export { liked, isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
 export { lyrics } from "./lyrics.mjs";
+export { stream } from "./playback.mjs";
 
 const openAction = "open-apple-music";
 const stationAction = "play-personal-station";
@@ -18,23 +18,6 @@ export async function search({ query = "", kind = "tracks", offset = 0 }) {
   const { items, more, storefront } = await findCatalog(query.trim(), kind, offset);
   const results = kind === "tracks" ? toTracks(items, storefront) : items.map((item) => toItem(item, storefront));
   return { [kind]: results, more };
-}
-
-export async function stream({ id, quality }) {
-  const session = host.storage.get("appleMusicAccount");
-  if (!session?.userToken) {
-    throw Object.assign(new Error(host.t("Sign in to play Apple Music songs.")), { code: "signIn" });
-  }
-  if (host.storage.get("mediaUserToken") !== session.userToken) {
-    resetPlayback();
-    host.storage.remove("resolved");
-    host.storage.set("mediaUserToken", session.userToken);
-  }
-  const result = await mygoStream({ id, quality });
-  if (host.storage.get("appleMusicAccount")?.id !== session.id) {
-    throw Object.assign(new Error(host.t("The Apple Music account changed.")), { code: "signIn" });
-  }
-  return result;
 }
 
 export function trackMenu({ track }) {

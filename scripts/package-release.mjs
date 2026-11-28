@@ -13,10 +13,11 @@ if (manifest.main !== "index.mjs" || manifest.icon !== "icon.png") {
   throw new Error("Update the release file list to match the plugin manifest.");
 }
 
+const helpers = ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64"];
 const files = [
   "plugin.json", "index.mjs", "account.mjs", "browse.mjs", "catalog.mjs",
-  "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs",
-  "icon.png", "locales/zh-CN.json", "bin/amhelper", "bin/amhelper.exe",
+  "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs", "playback.mjs",
+  "icon.png", "locales/zh-CN.json", ...helpers,
 ];
 const name = `ypm-plugin-apple-music-${manifest.version}.zip`;
 const windowsHelper = await readFile(join(plugin, "bin/amhelper.exe"));
@@ -30,8 +31,13 @@ const macHelper = await readFile(join(plugin, "bin/amhelper"));
 if (macHelper.length < 8 || macHelper.readUInt32LE(0) !== 0xfeedfacf || macHelper.readUInt32LE(4) !== 0x0100000c) {
   throw new Error("Expected a macOS arm64 amhelper");
 }
-if (JSON.stringify(manifest.permissions.process) !== JSON.stringify(["bin/amhelper", "bin/amhelper.exe"])) {
-  throw new Error("Expected only the two bundled playback helpers in process permissions");
+const linuxHelper = await readFile(join(plugin, "bin/amhelper-linux-x64"));
+if (linuxHelper.length < 20 || linuxHelper.readUInt32BE(0) !== 0x7f454c46 ||
+    linuxHelper[4] !== 2 || linuxHelper[5] !== 1 || linuxHelper.readUInt16LE(18) !== 0x3e) {
+  throw new Error("Expected a Linux x64 amhelper");
+}
+if (JSON.stringify(manifest.permissions.process) !== JSON.stringify(helpers)) {
+  throw new Error("Expected only the bundled playback helpers in process permissions");
 }
 await mkdir(dist, { recursive: true });
 const work = await mkdtemp(join(dist, ".package-"));
@@ -46,6 +52,7 @@ try {
     await copyFile(join(root, file), join(payload, file));
   }
   await chmod(join(payload, "bin/amhelper"), 0o755);
+  await chmod(join(payload, "bin/amhelper-linux-x64"), 0o755);
   const archive = join(work, name);
   execFileSync("zip", ["-q", "-X", "-r", archive, "."], { cwd: payload, stdio: "inherit" });
   execFileSync("unzip", ["-tq", archive], { stdio: "inherit" });

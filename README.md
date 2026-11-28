@@ -28,14 +28,22 @@
 
 ## 播放与兼容性
 
-全曲播放目前为 **AAC 256 kbps**，实际可播放内容取决于 Apple Music 订阅、地区与曲目版权。发行包包含 Windows x64 的 `amhelper.exe` 和 macOS Apple Silicon 的 `amhelper`，无需另外安装 Go 或 FFmpeg。其他系统和架构暂不支持播放。
+全曲使用 **AAC 256 kbps**。实际可播放内容取决于 Apple Music 订阅、地区及曲目版权。插件自带 `amhelper`，支持 Windows x64、macOS Apple Silicon 和 Linux x64，无需安装 Go 或 FFmpeg。Apple Music 资料库中的个人上传 M4A 也由该助手播放。
 
-播放助手允许预下载和播放器分别读取同一音频地址，避免连续切歌时抢占单连接服务。助手无法启动时，插件会明确提示检查安装及本机程序权限，不再回退到单连接 FFmpeg 服务。Windows ARM64 和 macOS Intel 不在本版本支持范围内。
+每个插件实例共享一个助手。助手在启动时自动分配本机端口，播放器和预下载可以同时读取同一个音频地址。
 
-YesPlayMusic 3.0.0 在应用内解压远程 ZIP 时会丢失 `amhelper` 的执行权限。遇到播放助手无法启动时，可以在 macOS 终端运行以下命令，再重新加载插件。
+YesPlayMusic 3.0.0 在应用内解压远程 ZIP 时会丢失 Unix 执行权限。遇到助手无法启动时，先检查是否已开启「运行本机程序」。从链接安装后，还可以按系统运行以下命令，再重新加载插件。
+
+macOS Apple Silicon
 
 ```sh
 chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper"
+```
+
+Linux x64
+
+```sh
+chmod u+x "${XDG_DATA_HOME:-$HOME/.local/share}/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper-linux-x64"
 ```
 
 YesPlayMusic 3.0.0 的异步播放错误回调存在未完整重置加载状态的问题；本插件不能修改主程序的状态。如果其他网络或播放器错误发生后同一首歌仍无法重试，可先切到另一首歌。本次修复不代表该主程序问题已经解决。

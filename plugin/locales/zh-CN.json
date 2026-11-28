@@ -57,6 +57,11 @@
   "Apple Music did not return the new playlist.": "Apple Music 没有返回新歌单。",
   "Sign in to play Apple Music songs.": "登录后才能播放 Apple Music 歌曲。",
   "Allow Apple Music to start programs in its settings, to play songs": "请在插件设置中允许 Apple Music 运行本机程序，以播放歌曲。",
-  "Apple Music playback supports Windows x64 and macOS Apple Silicon in this plugin.": "此版本插件支持在 Windows x64 和 macOS Apple Silicon 上播放 Apple Music，暂不支持当前系统或架构。",
-  "The Apple Music playback helper could not start. Reinstall the plugin and check permission to run programs. On macOS, also check the helper's executable permission.": "Apple Music 播放助手未能启动。请重新安装插件，并检查是否已允许运行本机程序；macOS 还需检查助手的执行权限。"
+  "Apple Music playback supports Windows x64, macOS Apple Silicon, and Linux x64 in this plugin.": "此插件支持在 Windows x64、macOS Apple Silicon 和 Linux x64 上播放 Apple Music。",
+  "The Apple Music playback helper could not start. Check the plugin's permission to run programs and the helper's executable permission on macOS or Linux.": "Apple Music 播放助手未能启动。请检查插件是否已允许运行本机程序。macOS 和 Linux 还需检查助手文件的执行权限。",
+  "The Apple Music playback helper could not prepare this song.": "Apple Music 播放助手未能准备这首歌，请重试。",
+  "Apple Music didn't accept the sign-in. Sign in again.": "Apple Music 拒绝了登录，请重新登录。",
+  "Apple Music won't play this song": "Apple Music 无法播放这首歌",
+  "This song isn't available in your country or region": "这首歌在你的国家或地区不可用",
+  "Apple Music has no AAC of this song": "Apple Music 没有提供这首歌的 AAC 音频"
 }

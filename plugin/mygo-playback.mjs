@@ -1,445 +1,14 @@
+// src/constants.ts
+var UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+var WIDEVINE_SYSTEM = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
+
 // src/util.ts
 function fail(code, message) {
   const e = new Error(message || code);
   e.code = code;
   return e;
 }
-var codeOf = (e) => e?.code;
 var t = (text) => host.t(text);
-var isCatalogID = (id) => /^\d+$/.test(id);
-var isLibrarySong = (id) => /^i\.[\w-]+$/.test(id);
-
-// src/amhelper.ts
-var settings = () => ({
-  wrapper: host.setting("wrapper").trim(),
-  token: host.setting("wrapperKey").trim()
-});
-var hasWrapper = () => !!settings().wrapper;
-var supported = () => host.platform === "windows" && ["amd64", "x64"].includes(host.arch) || host.platform === "darwin" && host.arch === "arm64";
-var helperMissing = () => !supported();
-var helper = null;
-var helperConfig = "";
-var activeProcess = null;
-var generation = 0;
-var playbackGeneration = () => generation;
-function checkPlaybackGeneration(expected) {
-  if (expected !== generation) throw fail("signIn", t("The Apple Music account changed."));
-}
-function resetHelper() {
-  generation++;
-  helper = null;
-  helperConfig = "";
-  const proc = activeProcess;
-  activeProcess = null;
-  proc?.kill();
-}
-async function helperBase() {
-  const pending = running();
-  const expected = generation;
-  const current = await pending;
-  checkPlaybackGeneration(expected);
-  return current.base;
-}
-function running() {
-  if (!supported()) {
-    throw fail("unsupported", t("Apple Music playback supports Windows x64 and macOS Apple Silicon in this plugin."));
-  }
-  const config = JSON.stringify({
-    ...settings(),
-    cache: `${host.dataDir}/lossless`,
-    covers: host.dataDir,
-    uploads: `${host.dataDir}/uploads`
-  });
-  if (helper && helperConfig !== config) resetHelper();
-  if (!helper) {
-    helperConfig = config;
-    const started = start(config, generation);
-    helper = started;
-    void started.catch(() => {
-      if (helper === started) helper = null;
-    });
-  }
-  return helper;
-}
-async function start(config, expected) {
-  let proc;
-  let timer;
-  let exited = false;
-  try {
-    proc = host.spawn(host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper", []);
-    activeProcess = proc;
-    const child = proc;
-    const onExit = () => {
-      exited = true;
-      if (activeProcess === child) {
-        activeProcess = null;
-        helper = null;
-      }
-    };
-    void proc.wait().then(onExit, onExit);
-    proc.write(config + "\n");
-    const hello = await Promise.race([
-      proc.readLine(),
-      new Promise((accept) => {
-        timer = setTimeout(() => accept(null), 5e3);
-      })
-    ]);
-    checkPlaybackGeneration(expected);
-    if (!hello || exited) throw new Error("helper did not become ready");
-    const { port, secret } = JSON.parse(hello);
-    if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[0-9a-f]{32}$/.test(secret)) {
-      throw new Error("invalid helper handshake");
-    }
-    return { proc, base: `http://127.0.0.1:${port}/${secret}` };
-  } catch (e) {
-    proc?.kill();
-    if (activeProcess === proc) activeProcess = null;
-    checkPlaybackGeneration(expected);
-    if (/allow/i.test(e.message)) {
-      throw fail("setup", t("Allow Apple Music to start programs in its settings, to play songs"));
-    }
-    throw fail("setup", t("The Apple Music playback helper could not start. Reinstall the plugin and check permission to run programs. On macOS, also check the helper's executable permission."));
-  } finally {
-    if (timer !== void 0) clearTimeout(timer);
-  }
-}
-
-// src/constants.ts
-var UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
-var WEB = "https://music.apple.com";
-var AMP = "https://amp-api.music.apple.com";
-var PLAYBACK = "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback";
-var LICENSE = "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense";
-var WIDEVINE_SYSTEM = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
-
-// src/session.ts
-var devToken = null;
-function jwtExpiry(jwt) {
-  try {
-    const part = jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(atob(part + "=".repeat((4 - part.length % 4) % 4))).exp * 1e3;
-  } catch {
-    return 0;
-  }
-}
-async function developerToken(fresh = false) {
-  if (!fresh) {
-    devToken ??= host.storage.get("devToken") ?? null;
-    if (devToken && jwtExpiry(devToken) > Date.now() + 3600 * 1e3) return devToken;
-  }
-  const page = await (await fetch(WEB, { headers: { "User-Agent": UA } })).text();
-  const scripts = [...new Set(page.match(/\/assets\/index[~-][^"'\s]+\.js/g) ?? [])];
-  for (const path of scripts) {
-    const js = await (await fetch(WEB + path, { headers: { "User-Agent": UA } })).text();
-    const found = js.match(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]+/);
-    if (found) {
-      devToken = found[0];
-      host.storage.set("devToken", devToken);
-      return devToken;
-    }
-  }
-  throw new Error(t("Couldn't read the Apple Music web player's token"));
-}
-function userToken() {
-  return host.storage.get("mediaUserToken") ?? "";
-}
-var signedIn = () => !!userToken();
-function needAccount() {
-  if (!signedIn()) throw fail("signIn");
-}
-
-// src/wrapperaccount.ts
-var wrapperAccount = () => host.setting("wrapperAccount").trim();
-var wrapperAndAccount = () => `${host.setting("wrapper").trim()}
-${wrapperAccount()}`;
-var SOONEST = 60 * 1e3;
-var LATEST = 60 * 60 * 1e3;
-var RETRY = 5 * 60 * 1e3;
-function askAt(nextRefresh) {
-  const wait = nextRefresh * 1e3 + 5e3 - Date.now();
-  return Date.now() + Math.min(LATEST, Math.max(SOONEST, wait || LATEST));
-}
-async function askWrapper() {
-  if (!hasWrapper()) {
-    throw fail("setup", t("Set the Wrapper Address too, to sign in with an account the wrapper holds"));
-  }
-  const of = wrapperAndAccount();
-  let base;
-  try {
-    base = await helperBase();
-  } catch (e) {
-    if (helperMissing()) {
-      throw fail(
-        "unsupported",
-        t("Signing in with the wrapper needs amhelper, which the plugin for this platform lacks")
-      );
-    }
-    throw e;
-  }
-  const res = await fetch(`${base}/token?account=${encodeURIComponent(wrapperAccount())}`);
-  const body = await res.json();
-  if (res.status === 404 && body.code === "account") {
-    throw Object.assign(fail("setup", `${t("Check the Wrapper Account in the settings")} (${body.message})`), {
-      notHeld: true
-    });
-  }
-  if (!res.ok || !body.token) throw new Error(`amhelper: ${body.message ?? res.status}`);
-  return { of, token: body.token, next: askAt(body.next ?? 0) };
-}
-var kept = () => host.storage.get("wrapperAccount") ?? null;
-function inUse() {
-  const k = kept();
-  return k && k.token === host.storage.get("mediaUserToken") ? k : null;
-}
-var renewing = null;
-function renew() {
-  renewing ??= (async () => {
-    const was = inUse();
-    if (!was || was.of !== wrapperAndAccount()) return null;
-    try {
-      const got = await askWrapper();
-      if (inUse()?.token !== was.token) return null;
-      host.storage.set("wrapperAccount", got);
-      host.storage.set("mediaUserToken", got.token);
-      return got.token;
-    } catch (e) {
-      if (inUse()?.token === was.token) host.storage.set("wrapperAccount", { ...was, next: Date.now() + RETRY });
-      throw e;
-    }
-  })().finally(() => {
-    renewing = null;
-  });
-  return renewing;
-}
-function renewIfDue() {
-  const k = inUse();
-  if (k && Date.now() >= k.next && !renewing) renew().catch(() => {
-  });
-}
-async function renewRefused(refused) {
-  if (inUse()?.token !== refused) return false;
-  const got = await renew().catch(() => null);
-  return !!got && got !== refused;
-}
-
-// src/api.ts
-function query(params) {
-  const parts = [];
-  for (const [k, v] of Object.entries(params ?? {})) {
-    if (v === void 0 || v === null || v === "") continue;
-    parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
-  }
-  return parts.length ? `?${parts.join("&")}` : "";
-}
-var signInAgain = () => inUse() ? fail("setup", t("Apple Music didn't accept the token of the wrapper's account. Log it in to the wrapper again.")) : fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
-async function request(url, { method = "GET", body, user = true, userHeader = "media-user-token" } = {}) {
-  if (user) renewIfDue();
-  let renewed = false;
-  let freshDev = false;
-  for (let attempt = 0; ; attempt++) {
-    const headers = {
-      Authorization: `Bearer ${await developerToken(freshDev)}`,
-      Origin: WEB,
-      Referer: `${WEB}/`,
-      "User-Agent": UA,
-      Accept: "application/json"
-    };
-    const mine = user ? userToken() : "";
-    if (mine) headers[userHeader] = mine;
-    if (body !== void 0) headers["Content-Type"] = "application/json";
-    const res = await fetch(url, { method, headers, body: body === void 0 ? void 0 : JSON.stringify(body) });
-    if (res.status === 401 && attempt === 0) {
-      freshDev = true;
-      continue;
-    }
-    freshDev = false;
-    if (res.status === 204 || res.status === 202) return null;
-    const text = await res.text();
-    if (res.status === 401 || res.status === 403) {
-      if (mine && !renewed && await renewRefused(mine)) {
-        renewed = true;
-        continue;
-      }
-      if (mine) throw signInAgain();
-      throw new Error(`Apple Music: HTTP ${res.status}`);
-    }
-    if (res.status === 404) throw fail("unavailable", t("Apple Music doesn't have this"));
-    if (res.status >= 400) {
-      let why = "";
-      try {
-        const err = JSON.parse(text).errors?.[0];
-        why = err?.detail || err?.title || "";
-      } catch {
-      }
-      throw new Error(`Apple Music: HTTP ${res.status}${why ? ` ${why}` : ""}`);
-    }
-    return text ? JSON.parse(text) : null;
-  }
-}
-var api = (path, params, options) => request(AMP + path + query(params), options);
-async function catalog(path, params, options) {
-  return api(
-    `/v1/catalog/${await storefront()}${path}`,
-    { "extend[songs]": "extendedAssetUrls", ...params },
-    options
-  );
-}
-function first(body) {
-  const item = body?.data?.[0];
-  if (!item) throw fail("unavailable", t("Apple Music doesn't have this"));
-  return item;
-}
-async function storefront() {
-  if (!signedIn()) return "us";
-  let sf = host.storage.get("storefront");
-  if (sf) return sf;
-  sf = (await api("/v1/me/storefront"))?.data?.[0]?.id;
-  if (!sf) throw signInAgain();
-  host.storage.set("storefront", sf);
-  return sf;
-}
-
-// src/soundcheck.ts
-var TARGET_LKFS = -16;
-var PREAMP = 4;
-function soundCheck(l) {
-  if (!l?.lkfs) return {};
-  const lift = TARGET_LKFS - l.lkfs;
-  const gain = Math.round((lift - PREAMP) * 100) / 100 || -0.01;
-  if (lift <= 0 || !l.peak) return { gain };
-  return { gain, peak: Math.min(l.peak, 1) };
-}
-
-// src/lossless.ts
-var audio = /* @__PURE__ */ new Map();
-var AUDIO_MOST = 5e3;
-function noteAudio(id, a) {
-  if (!a.audioTraits) return;
-  audio.delete(id);
-  audio.set(id, {
-    lossless: a.audioTraits.includes("lossless"),
-    hiRes: a.audioTraits.includes("hi-res-lossless"),
-    master: a.extendedAssetUrls?.enhancedHls
-  });
-  if (audio.size > AUDIO_MOST) audio.delete(audio.keys().next().value);
-}
-async function audioOf(id) {
-  if (!audio.has(id)) {
-    const song = first(await catalog(`/songs/${id}`, { "fields[songs]": "audioTraits,extendedAssetUrls" }));
-    if (song?.attributes) noteAudio(id, song.attributes);
-  }
-  return audio.get(id) ?? null;
-}
-var losslessOnly = () => /^lossless$/i.test(host.setting("losslessQuality").trim());
-function playlistQuery(a) {
-  const only = losslessOnly();
-  return query({
-    master: a?.master,
-    // The wrapper's own playlist is only for the rates the catalog's may leave out, all above 48 kHz.
-    device: a?.master && a.hiRes && !only ? 1 : void 0,
-    maxRate: only ? 48e3 : void 0,
-    maxBits: only ? 24 : void 0
-  });
-}
-var levelOf = (q) => /[?&]maxRate=/.test(q.query);
-var known = /* @__PURE__ */ new Map();
-var KNOWN_DAYS = 7;
-var kept2 = null;
-var saving = null;
-function loadKnown() {
-  if (kept2) return;
-  kept2 = {};
-  const now = Date.now();
-  const stored = host.storage.get("lossless") ?? {};
-  for (const [id, k] of Object.entries(stored)) {
-    if (now - k.at < KNOWN_DAYS * 864e5) {
-      kept2[id] = k;
-      known.set(id, k.q);
-    }
-  }
-}
-function saveKnown() {
-  if (saving) return;
-  saving = setTimeout(() => {
-    saving = null;
-    host.storage.set("lossless", kept2);
-  }, 3e3);
-}
-var preparing = /* @__PURE__ */ new Map();
-var KNOWN_MOST = 2e3;
-function prepare(id, ahead = false) {
-  loadKnown();
-  const was = known.get(id);
-  if (known.has(id) && (was === null || was?.loudness && levelOf(was) === losslessOnly()))
-    return Promise.resolve(was ?? null);
-  const current = preparing.get(id);
-  if (current && (ahead || !current.ahead)) return current.job;
-  const job = (async () => {
-    const [base, a] = await Promise.all([helperBase(), audioOf(id).catch(() => null)]);
-    if (a && !a.lossless) {
-      remember(id, null);
-      return null;
-    }
-    const q = playlistQuery(a);
-    const res = await fetch(`${base}/prepare/${id}${q}${ahead ? (q ? "&" : "?") + "ahead=1" : ""}`);
-    const body = await res.json();
-    if (res.status === 404 && body.code === "noALAC") {
-      remember(id, null);
-      return null;
-    }
-    if (!res.ok) throw new Error(`amhelper: ${body.message ?? res.status}`);
-    const found = {
-      sampleRate: body.sampleRate,
-      bitDepth: body.bitDepth,
-      bandwidth: body.bandwidth,
-      query: q,
-      // A file whose header didn't come plays unevened, and is asked about again next time.
-      loudness: body.loudness
-    };
-    remember(id, found);
-    return found;
-  })();
-  const entry = { job, ahead };
-  preparing.set(id, entry);
-  job.finally(() => {
-    if (preparing.get(id) === entry) preparing.delete(id);
-  }).catch(() => {
-  });
-  return job;
-}
-function remember(id, q) {
-  loadKnown();
-  known.delete(id);
-  known.set(id, q);
-  kept2[id] = { q, at: Date.now() };
-  if (known.size > KNOWN_MOST) {
-    const oldest = known.keys().next().value;
-    known.delete(oldest);
-    delete kept2[oldest];
-  }
-  saveKnown();
-}
-var WAKE_EVERY = 60 * 1e3;
-async function losslessStream(id) {
-  if (!hasWrapper() || helperMissing()) return null;
-  let q;
-  try {
-    q = await prepare(id);
-  } catch (e) {
-    if (e.code === "setup") throw e;
-    console.log(`Apple Music: playing ${id} as AAC: ${e.message}`);
-    return null;
-  }
-  if (!q) return null;
-  const base = await helperBase();
-  return {
-    url: `${base}/song/${id}.m4a${q.query}`,
-    type: "m4a",
-    quality: "lossless",
-    bitRate: q.bandwidth,
-    ...soundCheck(q.loudness)
-  };
-}
 
 // src/widevine/bytes.ts
 var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -895,7 +464,7 @@ function widevineChallenge(kid) {
     [3, utf8(hex(requestId).toUpperCase())]
   ]);
   const contentId = encode([[1, widevinePssh]]);
-  const request2 = encode([
+  const request = encode([
     [1, clientId],
     [2, contentId],
     [3, 1],
@@ -908,8 +477,8 @@ function widevineChallenge(kid) {
   const signed = encode([
     [1, 1],
     // LICENSE_REQUEST
-    [2, request2],
-    [3, rsaPssSign(key, request2)]
+    [2, request],
+    [3, rsaPssSign(key, request)]
   ]);
   return {
     challenge: signed,
@@ -922,7 +491,7 @@ function widevineChallenge(kid) {
       const sessionKey = rsaOaepDecrypt(key, sessionKeyCipher);
       const encryptionKey = aesCmac(
         sessionKey,
-        concat(new Uint8Array([1]), utf8("ENCRYPTION"), new Uint8Array([0]), request2, new Uint8Array([0, 0, 0, 128]))
+        concat(new Uint8Array([1]), utf8("ENCRYPTION"), new Uint8Array([0]), request, new Uint8Array([0, 0, 0, 128]))
       );
       return allBytesOf(decode(body), 3).map((raw) => {
         const k = decode(raw);
@@ -938,23 +507,28 @@ function widevineChallenge(kid) {
   };
 }
 
+// src/soundcheck.ts
+var TARGET_LKFS = -16;
+var PREAMP = 4;
+function soundCheck(l) {
+  if (!l?.lkfs) return {};
+  const lift = TARGET_LKFS - l.lkfs;
+  const gain = Math.round((lift - PREAMP) * 100) / 100 || -0.01;
+  if (lift <= 0 || !l.peak) return { gain };
+  return { gain, peak: Math.min(l.peak, 1) };
+}
+
 // src/playback.ts
-var signInAgain2 = () => fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
-async function webPlayback(id) {
-  needAccount();
-  const body = await request(PLAYBACK, {
-    method: "POST",
-    body: { salableAdamId: id, language: "en-US" },
-    userHeader: "X-Apple-Music-User-Token"
-  });
+var signInAgain = () => fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
+async function webPlayback(id, request) {
+  const body = await request("playback", { salableAdamId: id, language: "en-US" });
   if (body?.failureType) {
     const code = String(body.failureType);
-    if (code === "2002") throw signInAgain2();
+    if (code === "2002") throw signInAgain();
     if (code === "3076" || code === "3077") {
       throw fail("unavailable", t("This song isn't available in your country or region"));
     }
-    const why = `${code}${body.customerMessage ? `: ${body.customerMessage}` : ""}`;
-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${why})`);
+    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
   }
   const song = body?.songList?.[0];
   if (!song) throw fail("unavailable", t("Apple Music won't play this song"));
@@ -962,18 +536,16 @@ async function webPlayback(id) {
   if (!playlist) throw fail("unavailable", t("Apple Music has no AAC of this song"));
   return playlist;
 }
-async function uploadLink(id) {
-  needAccount();
-  const body = await request(PLAYBACK, {
-    method: "POST",
-    body: { universalLibraryId: id, isLibrary: true, language: "en-US" },
-    userHeader: "X-Apple-Music-User-Token"
+async function uploadLink(id, request) {
+  const body = await request("playback", {
+    universalLibraryId: id,
+    isLibrary: true,
+    language: "en-US"
   });
   if (body?.failureType) {
     const code = String(body.failureType);
-    if (code === "2002") throw signInAgain2();
-    const why = `${code}${body.customerMessage ? `: ${body.customerMessage}` : ""}`;
-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${why})`);
+    if (code === "2002") throw signInAgain();
+    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
   }
   for (const song of body?.songList ?? []) {
     for (const a of song.assets ?? []) {
@@ -984,33 +556,18 @@ async function uploadLink(id) {
   }
   throw fail("unavailable", t("Apple Music won't play this song"));
 }
-async function uploadStream(id) {
-  const expected = playbackGeneration();
-  const url = await uploadLink(id);
-  checkPlaybackGeneration(expected);
-  let base;
-  try {
-    base = await helperBase();
-  } catch (e) {
-    if (codeOf(e)) throw e;
-    throw fail("unavailable", t("Songs you uploaded play only through amhelper, which this platform's plugin lacks"));
-  }
-  const res = await fetch(`${base}/upload/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url })
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`amhelper: ${body.message ?? res.status}`);
-  return { url: `${base}/upload/${id}.m4a`, type: "m4a", quality: "high", bitRate: 256e3, size: body.size };
-}
 function m3u8Attributes(line) {
   const out = {};
   for (const m of line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)) out[m[1]] = m[2].replace(/^"|"$/g, "");
   return out;
 }
 async function mediaOf(playlistURL) {
-  const text = await (await fetch(playlistURL, { headers: { "User-Agent": UA } })).text();
+  const response = await fetch(playlistURL, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(15e3)
+  });
+  if (!response.ok) throw new Error(`${t("Apple Music request failed.")} (HTTP ${response.status})`);
+  const text = await response.text();
   let keyURI = "";
   let mapURI = "";
   let seconds = 0;
@@ -1035,23 +592,19 @@ async function mediaOf(playlistURL) {
     seconds: Math.round(seconds * 1e5) / 1e5
   };
 }
-async function contentKey(id, keyURI, kid) {
+async function contentKey(id, keyURI, kid, request) {
   const session = widevineChallenge(kid);
-  const body = await request(LICENSE, {
-    method: "POST",
-    body: {
-      challenge: b64encode(session.challenge),
-      uri: keyURI,
-      "key-system": "com.widevine.alpha",
-      adamId: id,
-      isLibrary: false,
-      "user-initiated": true
-    },
-    userHeader: "X-Apple-Music-User-Token"
+  const body = await request("license", {
+    challenge: b64encode(session.challenge),
+    uri: keyURI,
+    "key-system": "com.widevine.alpha",
+    adamId: id,
+    isLibrary: false,
+    "user-initiated": true
   });
   if (body?.failureType) {
     const code = String(body.failureType);
-    if (code === "2002") throw signInAgain2();
+    if (code === "2002") throw signInAgain();
     throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
   }
   if (!body?.license) throw new Error(`${t("Apple Music sent no license")} (status ${body?.status})`);
@@ -1060,115 +613,17 @@ async function contentKey(id, keyURI, kid) {
   if (!match) throw new Error(t("Apple Music sent no key for this song"));
   return hex(match.key);
 }
-var KEYS_KEPT = 3e3;
-var keptSongs = null;
-function kept3() {
-  keptSongs ??= host.storage.get("resolved") ?? {};
-  return keptSongs;
-}
-function remember2(id, media, key, seconds) {
-  const all = kept3();
-  delete all[id];
-  all[id] = { m: media, k: key, s: seconds };
-  const ids = Object.keys(all);
-  for (let i = 0; i < ids.length - KEYS_KEPT; i++) delete all[ids[i]];
-  host.storage.set("resolved", all);
-}
-function forget(id) {
-  const all = kept3();
-  if (all[id]) {
-    delete all[id];
-    host.storage.set("resolved", all);
-  }
-}
-var resolving = /* @__PURE__ */ new Map();
-function resolve(id) {
-  const expected = playbackGeneration();
-  const song = kept3()[id];
-  if (song?.s) return Promise.resolve({ media: song.m, key: song.k, seconds: song.s, kept: true });
-  let job = resolving.get(id);
-  if (!job) {
-    job = (async () => {
-      const playlist = await webPlayback(id);
-      checkPlaybackGeneration(expected);
-      const { media, keyURI, kid, seconds } = await mediaOf(playlist);
-      checkPlaybackGeneration(expected);
-      const key = song && song.m === media ? song.k : await contentKey(id, keyURI, kid);
-      checkPlaybackGeneration(expected);
-      remember2(id, media, key, seconds);
-      return { media, key, seconds, kept: false };
-    })();
-    resolving.set(id, job);
-    job.finally(() => {
-      if (resolving.get(id) === job) resolving.delete(id);
-    }).catch(() => {
-    });
-  }
-  return job;
-}
-async function viaHelper(base, id, song) {
-  const res = await fetch(`${base}/aac/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ media: song.media, key: song.key, seconds: song.seconds })
-  });
-  if (!res.ok) {
-    const body2 = await res.json().catch(() => ({}));
-    throw Object.assign(new Error(`amhelper: ${body2.message ?? res.status}`), { stale: body2.code === "media" });
-  }
-  const body = await res.json().catch(() => ({}));
-  return { url: `${base}/aac/${id}.m4a`, loudness: body.loudness };
-}
-var wanted = null;
-var wantedQuality = () => wanted ??= host.storage.get("quality") ?? "";
-async function stream(args) {
-  const expected = playbackGeneration();
-  try {
-    const result = await streamCurrent(args, expected);
-    checkPlaybackGeneration(expected);
-    return result;
-  } catch (error) {
-    checkPlaybackGeneration(expected);
-    throw error;
-  }
-}
-async function streamCurrent({ id, quality }, expected) {
-  if (isLibrarySong(id)) return uploadStream(id);
-  if (!isCatalogID(id)) throw fail("unavailable", t("Apple Music won't play this song"));
-  if ((quality ?? "") !== wantedQuality()) host.storage.set("quality", wanted = quality ?? "");
-  if (quality === "lossless") {
-    const lossless = await losslessStream(id);
-    if (lossless) return lossless;
-  }
-  needAccount();
-  let song = await resolve(id);
-  checkPlaybackGeneration(expected);
-  try {
-    return await play(id, song);
-  } catch (e) {
-    checkPlaybackGeneration(expected);
-    if (!song.kept || codeOf(e) || e.stale === false) throw e;
-    forget(id);
-    song = await resolve(id);
-    checkPlaybackGeneration(expected);
-    return await play(id, song);
-  }
-}
-async function play(id, song) {
-  const expected = playbackGeneration();
-  const base = await helperBase();
-  checkPlaybackGeneration(expected);
-  const { url, loudness } = await viaHelper(base, id, song);
-  checkPlaybackGeneration(expected);
-  return { url, type: "m4a", quality: "high", bitRate: 256e3, ...soundCheck(loudness) };
-}
-function resetPlayback() {
-  resetHelper();
-  keptSongs = null;
-  resolving.clear();
-  wanted = null;
+async function resolveAAC(id, request, checkAccount, previous) {
+  const playlist = await webPlayback(id, request);
+  checkAccount();
+  const { media, keyURI, kid, seconds } = await mediaOf(playlist);
+  checkAccount();
+  const key = previous?.media === media ? previous.key : await contentKey(id, keyURI, kid, request);
+  checkAccount();
+  return { media, key, seconds };
 }
 export {
-  resetPlayback,
-  stream
+  resolveAAC,
+  soundCheck,
+  uploadLink
 };
