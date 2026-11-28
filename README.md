@@ -4,8 +4,8 @@
 
 ## 安装
 
-- **GitHub Releases 或 ZIP**：打开 **设置 → 插件 → 安装插件**，粘贴发布仓库地址或发行包的 ZIP 下载链接。也可以先解压 ZIP，再从本地文件夹安装。
-- **本地源码**：下载源码后，在应用里选择 **从本地文件夹安装…**，选中含有 `plugin.json` 的 `plugin/` 目录。
+- **公开 GitHub 仓库**：打开 **设置 → 插件 → 安装插件**，粘贴 `github.com/Seeridia/ypm-plugin-apple-music`。仓库公开时，YesPlayMusic 可直接从默认分支安装。
+- **本地文件夹**：私有仓库通过 GitHub 下载源码后，选择含有 `plugin.json` 的 `plugin/` 目录。若拿到的是插件发行 ZIP，请先解压，再选择解压后的目录。
 
 更新时安装同一个插件即可，原有登录和插件设置会保留。
 
@@ -28,6 +28,12 @@
 ## 播放与兼容性
 
 全曲播放目前为 **AAC 256 kbps**，实际可播放内容取决于 Apple Music 订阅、地区与曲目版权。macOS Apple Silicon 发行包随附 `amhelper`。其他平台由插件尝试调用本机 FFmpeg，尚未做完整兼容性验证。
+
+YesPlayMusic 3.0.0 在应用内解压远程 ZIP 时会丢失 `amhelper` 的执行权限。遇到播放助手无法启动时，可以在 macOS 终端运行以下命令，再重新加载插件。有可用的 FFmpeg 时，插件也会尝试用它播放。
+
+```sh
+chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper"
+```
 
 个人曲库、推荐和播放使用 Apple Music 网页会话。插件会在本机保存登录状态，退出登录会清除插件会话。Apple 的网页接口发生变化时，部分功能可能需要更新插件。
 
