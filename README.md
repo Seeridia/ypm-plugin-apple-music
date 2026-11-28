@@ -5,6 +5,7 @@
 ## 安装
 
 - **公开 GitHub 仓库**：打开 **设置 → 插件 → 安装插件**，粘贴 `github.com/Seeridia/ypm-plugin-apple-music`。仓库公开时，YesPlayMusic 可直接从默认分支安装。
+- **默认分支 ZIP**：若仓库地址遇到 GitHub API 访问限制，可在同一安装窗口粘贴 `https://github.com/Seeridia/ypm-plugin-apple-music/archive/refs/heads/main.zip`。
 - **本地文件夹**：私有仓库通过 GitHub 下载源码后，选择含有 `plugin.json` 的 `plugin/` 目录。若拿到的是插件发行 ZIP，请先解压，再选择解压后的目录。
 
 更新时安装同一个插件即可，原有登录和插件设置会保留。
