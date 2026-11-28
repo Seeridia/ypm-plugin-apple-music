@@ -28,13 +28,25 @@
 
 ## 播放与兼容性
 
-全曲播放目前为 **AAC 256 kbps**，实际可播放内容取决于 Apple Music 订阅、地区与曲目版权。macOS Apple Silicon 发行包随附 `amhelper`。其他平台由插件尝试调用本机 FFmpeg，尚未做完整兼容性验证。
+全曲使用 **AAC 256 kbps**。实际可播放内容取决于 Apple Music 订阅、地区及曲目版权。插件自带 `amhelper`，支持 Windows x64、macOS Apple Silicon 和 Linux x64，无需安装 Go 或 FFmpeg。Apple Music 资料库中的个人上传 M4A 也由该助手播放。
 
-YesPlayMusic 3.0.0 在应用内解压远程 ZIP 时会丢失 `amhelper` 的执行权限。遇到播放助手无法启动时，可以在 macOS 终端运行以下命令，再重新加载插件。有可用的 FFmpeg 时，插件也会尝试用它播放。
+每个插件实例共享一个助手。助手在启动时自动分配本机端口，播放器和预下载可以同时读取同一个音频地址。
+
+YesPlayMusic 3.0.0 在应用内解压远程 ZIP 时会丢失 Unix 执行权限。遇到助手无法启动时，先检查是否已开启「运行本机程序」。从链接安装后，还可以按系统运行以下命令，再重新加载插件。
+
+macOS Apple Silicon
 
 ```sh
 chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper"
 ```
+
+Linux x64
+
+```sh
+chmod u+x "${XDG_DATA_HOME:-$HOME/.local/share}/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper-linux-x64"
+```
+
+YesPlayMusic 3.0.0 的异步播放错误回调存在未完整重置加载状态的问题；本插件不能修改主程序的状态。如果其他网络或播放器错误发生后同一首歌仍无法重试，可先切到另一首歌。本次修复不代表该主程序问题已经解决。
 
 个人曲库、推荐和播放使用 Apple Music 网页会话。插件会在本机保存登录状态，退出登录会清除插件会话。Apple 的网页接口发生变化时，部分功能可能需要更新插件。
 
