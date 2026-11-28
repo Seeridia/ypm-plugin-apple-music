@@ -1,0 +1,361 @@
+diff --git a/src/amhelper.ts b/src/amhelper.ts
+index 1f0fe2a..d1f94ae 100644
+--- a/src/amhelper.ts
++++ b/src/amhelper.ts
+@@ -1,16 +1,9 @@
+-// amhelper, the program shipped with the plugin for this platform (helper/):
+-// it takes the encryption off Apple's audio as it comes, the AAC with the key
+-// the plugin got (playback.ts) and the ALAC with a wrapper's (lossless.ts),
+-// and serves it on this machine as a fragmented MP4 the app plays itself. It
+-// also keeps private playlists' covers (artwork.ts), and fetches the songs
+-// the listener uploaded (playback.ts). The plugin's zip for a
+-// platform without it has none, and plays through ffmpeg instead.
+-
++// YesPlayMusic uses the bundled helper for every audio connection. Its HTTP
++// server can serve the preloader and player independently, without ffmpeg.
+ import { fail, t } from "./util.ts";
+ 
+ interface Helper {
+   proc: HostProcess;
+-  /** http://127.0.0.1:<port>/<secret> */
+   base: string;
+ }
+ 
+@@ -18,79 +11,101 @@ const settings = () => ({
+   wrapper: host.setting("wrapper").trim(),
+   token: host.setting("wrapperKey").trim(),
+ });
+-
+-/** Whether the listener named a wrapper. */
+ export const hasWrapper = (): boolean => !!settings().wrapper;
++const supported = () =>
++  (host.platform === "windows" && ["amd64", "x64"].includes(host.arch)) ||
++  (host.platform === "darwin" && host.arch === "arm64");
++export const helperMissing = (): boolean => !supported();
+ 
+-const program = () => (host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper");
+-
+-// One amhelper at a time, started when first needed and again when the
+-// settings change or it ends.
+ let helper: Promise<Helper> | null = null;
+ let helperConfig = "";
+-let missing = false;
++let activeProcess: HostProcess | null = null;
++let generation = 0;
++export const playbackGeneration = (): number => generation;
++export function checkPlaybackGeneration(expected: number): void {
++  if (expected !== generation) throw fail("signIn", t("The Apple Music account changed."));
++}
+ 
+-/** Whether this platform's zip came without amhelper, as far as is known. */
+-export const helperMissing = (): boolean => missing;
++export function resetHelper(): void {
++  generation++;
++  helper = null;
++  helperConfig = "";
++  const proc = activeProcess;
++  activeProcess = null;
++  proc?.kill();
++}
+ 
+-/** amhelper's address, starting it if it isn't running. */
+ export async function helperBase(): Promise<string> {
+-  return (await running()).base;
++  const pending = running();
++  const expected = generation;
++  const current = await pending;
++  checkPlaybackGeneration(expected);
++  return current.base;
+ }
+ 
+ function running(): Promise<Helper> {
+-  // amhelper keeps key templates and the songs it worked out in cache, so
+-  // that a song played before plays at once after a restart.
++  if (!supported()) {
++    throw fail("unsupported", t("Apple Music playback supports Windows x64 and macOS Apple Silicon in this plugin."));
++  }
+   const config = JSON.stringify({
+     ...settings(),
+     cache: `${host.dataDir}/lossless`,
+     covers: host.dataDir,
+     uploads: `${host.dataDir}/uploads`,
+   });
+-  if (helper && helperConfig !== config) {
+-    void helper.then((h) => h.proc.kill()).catch(() => {});
+-    helper = null;
+-  }
++  if (helper && helperConfig !== config) resetHelper();
+   if (!helper) {
+     helperConfig = config;
+-    const started = start(config);
++    const started = start(config, generation);
+     helper = started;
+-    started.catch(() => {
++    void started.catch(() => {
+       if (helper === started) helper = null;
+     });
+   }
+   return helper;
+ }
+ 
+-async function start(config: string): Promise<Helper> {
+-  let proc: HostProcess;
++async function start(config: string, expected: number): Promise<Helper> {
++  let proc: HostProcess | undefined;
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  let exited = false;
+   try {
+-    proc = host.spawn(program(), []);
++    proc = host.spawn(host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper", []);
++    activeProcess = proc;
++    const child = proc;
++    const onExit = () => {
++      exited = true;
++      if (activeProcess === child) {
++        activeProcess = null;
++        helper = null;
++      }
++    };
++    void proc.wait().then(onExit, onExit);
++    proc.write(config + "\n");
++    const hello = await Promise.race([
++      proc.readLine(),
++      new Promise<null>((accept) => { timer = setTimeout(() => accept(null), 5000); }),
++    ]);
++    checkPlaybackGeneration(expected);
++    if (!hello || exited) throw new Error("helper did not become ready");
++    const { port, secret } = JSON.parse(hello) as { port: number; secret: string };
++    if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[0-9a-f]{32}$/.test(secret)) {
++      throw new Error("invalid helper handshake");
++    }
++    return { proc, base: `http://127.0.0.1:${port}/${secret}` };
+   } catch (e) {
++    proc?.kill();
++    if (activeProcess === proc) activeProcess = null;
++    checkPlaybackGeneration(expected);
+     if (/allow/i.test((e as Error).message)) {
+       throw fail("setup", t("Allow Apple Music to start programs in its settings, to play songs"));
+     }
+-    missing = true;
+-    throw e;
+-  }
+-  // The key goes over stdin, as arguments are there for any process to read.
+-  proc.write(config + "\n");
+-  const hello = await Promise.race([proc.readLine(), new Promise<null>((r) => setTimeout(() => r(null), 5000))]);
+-  if (!hello) {
+-    proc.kill();
+-    throw new Error(`amhelper: ${proc.errorOutput().trim().split("\n").pop() ?? "didn't start"}`);
++    throw fail("setup", t("The Apple Music playback helper could not start. Reinstall the plugin and check permission to run programs. On macOS, also check the helper's executable permission."));
++  } finally {
++    if (timer !== undefined) clearTimeout(timer);
+   }
+-  const { port, secret } = JSON.parse(hello) as { port: number; secret: string };
+-  const self: Helper = { proc, base: `http://127.0.0.1:${port}/${secret}` };
+-  void proc.wait().then(() => {
+-    void helper?.then((h) => {
+-      if (h === self) helper = null;
+-    });
+-  });
+-  return self;
+ }
+ 
+-/** Starts amhelper ahead of the first song. */
+ export function warmHelper(): void {
+-  if (!missing) running().catch(() => {});
++  void helperBase().catch(() => {});
+ }
+diff --git a/src/playback.ts b/src/playback.ts
+index 9226b3c..6b2ecd1 100644
+--- a/src/playback.ts
++++ b/src/playback.ts
+@@ -1,17 +1,16 @@
+ // Playing a song whole: the web player's playlist for it, its key from
+ // Apple's license server, and amhelper taking the encryption off as the
+-// audio comes in, or ffmpeg where the plugin's zip has no amhelper.
++// audio comes in. YesPlayMusic always uses the bundled multi-client helper.
+ 
+-import { helperBase, helperMissing } from "./amhelper.ts";
++import { helperBase, resetHelper, playbackGeneration, checkPlaybackGeneration } from "./amhelper.ts";
+ import { request } from "./api.ts";
+ import { LICENSE, PLAYBACK, UA, WIDEVINE_SYSTEM } from "./constants.ts";
+-import { ffmpeg } from "./ffmpeg.ts";
+ import { losslessStream } from "./lossless.ts";
+ import { soundCheck, type Loudness } from "./soundcheck.ts";
+ import { needAccount } from "./session.ts";
+ import type { LicenseBody, WebPlaybackBody } from "./types/apple.ts";
+ import type { Stream } from "./types/music.ts";
+-import { codeOf, fail, isCatalogID, isLibrarySong, sleep, t } from "./util.ts";
++import { codeOf, fail, isCatalogID, isLibrarySong, t } from "./util.ts";
+ import { b64decode, b64encode, equal, hex } from "./widevine/bytes.ts";
+ import { widevineChallenge } from "./widevine/cdm.ts";
+ 
+@@ -76,7 +75,9 @@ async function uploadLink(id: string): Promise<string> {
+ }
+ 
+ async function uploadStream(id: string): Promise<Stream> {
++  const expected = playbackGeneration();
+   const url = await uploadLink(id);
++  checkPlaybackGeneration(expected);
+   let base: string;
+   try {
+     base = await helperBase();
+@@ -224,18 +225,25 @@ export const resolvedOrResolving = (id: string): boolean => !!kept()[id]?.s || r
+  * as the app asks ahead, it's worked out once.
+  */
+ export function resolve(id: string): Promise<Resolved> {
++  const expected = playbackGeneration();
+   const song = kept()[id];
+   if (song?.s) return Promise.resolve({ media: song.m, key: song.k, seconds: song.s, kept: true });
+   let job = resolving.get(id);
+   if (!job) {
+     job = (async () => {
+-      const { media, keyURI, kid, seconds } = await mediaOf(await webPlayback(id));
++      const playlist = await webPlayback(id);
++      checkPlaybackGeneration(expected);
++      const { media, keyURI, kid, seconds } = await mediaOf(playlist);
++      checkPlaybackGeneration(expected);
+       const key = song && song.m === media ? song.k : await contentKey(id, keyURI, kid);
++      checkPlaybackGeneration(expected);
+       remember(id, media, key, seconds);
+       return { media, key, seconds, kept: false };
+     })();
+     resolving.set(id, job);
+-    job.finally(() => resolving.delete(id)).catch(() => {});
++    job.finally(() => {
++      if (resolving.get(id) === job) resolving.delete(id);
++    }).catch(() => {});
+   }
+   return job;
+ }
+@@ -264,68 +272,24 @@ async function viaHelper(base: string, id: string, song: Resolved): Promise<{ ur
+   return { url: `${base}/aac/${id}.m4a`, loudness: body.loudness };
+ }
+ 
+-// Where the plugin's zip has no amhelper, ffmpeg takes the encryption off,
+-// and answers the one request the app makes for it on this machine, as ADTS
+-// the app plays as it arrives. The audio is copied as it is. A fragmented MP4
+-// from ffmpeg says nothing of its length, and MyGo 0.1.22 reads one through
+-// before it plays; ADTS it takes its length for from the song's duration.
+-// The app keeps what it fetched in its own cache. No more than a few wait at
+-// a time, for songs skipped before the app asked for them.
+-
+-const SERVING_MOST = 3;
+-const serving: HostProcess[] = [];
+-
+-async function serve(media: string, key: string): Promise<string> {
+-  const bin = await ffmpeg();
+-  while (serving.length >= SERVING_MOST) serving.shift()?.kill();
+-  const port = 20000 + Math.floor(Math.random() * 40000);
+-  // prettier-ignore
+-  const proc = host.spawn(bin, [
+-    "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+-    "-user_agent", UA,
+-    "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+-    "-rw_timeout", "15000000",
+-    // Read straight through: seekable, ffmpeg first walks the fragments
+-    // with a request for each, 27 for a song, which took seconds to start.
+-    "-seekable", "0",
+-    "-decryption_key", key,
+-    "-i", media,
+-    "-map", "0:a:0", "-c", "copy",
+-    "-f", "adts",
+-    "-listen", "1", `http://127.0.0.1:${port}/`,
+-  ]);
+-  proc.closeStdin();
+-  serving.push(proc);
+-  let stopped = false;
+-  const timer = setTimeout(() => proc.kill(), 20 * 60 * 1000);
+-  void proc.wait().then(() => {
+-    stopped = true;
+-    clearTimeout(timer);
+-    const at = serving.indexOf(proc);
+-    if (at >= 0) serving.splice(at, 1);
+-  });
+-  // ffmpeg prints the input it opened just before it listens; knocking on
+-  // the port to find out would use up the one request it answers.
+-  const until = Date.now() + 15000;
+-  while (!proc.errorOutput().includes("Input #0")) {
+-    if (stopped) throw new Error(`ffmpeg: ${proc.errorOutput().trim().split("\n").pop()}`);
+-    if (Date.now() > until) {
+-      proc.kill();
+-      throw new Error(t("The audio didn't start in time"));
+-    }
+-    await sleep(5);
+-  }
+-  // Between that line and listening ffmpeg only reads its options.
+-  await sleep(40);
+-  return `http://127.0.0.1:${port}/`;
+-}
+-
+ // The quality the app asked for last, kept: what the songs played next, and
+ // those worked out ahead, will want.
+ let wanted: string | null = null;
+ export const wantedQuality = (): string => (wanted ??= host.storage.get<string>("quality") ?? "");
+ 
+-export async function stream({ id, quality }: { id: string; quality?: string }): Promise<Stream> {
++export async function stream(args: { id: string; quality?: string }): Promise<Stream> {
++  const expected = playbackGeneration();
++  try {
++    const result = await streamCurrent(args, expected);
++    checkPlaybackGeneration(expected);
++    return result;
++  } catch (error) {
++    checkPlaybackGeneration(expected);
++    throw error;
++  }
++}
++
++async function streamCurrent({ id, quality }: { id: string; quality?: string }, expected: number): Promise<Stream> {
+   // At every quality: there is no lossless of an upload to ask for.
+   if (isLibrarySong(id)) return uploadStream(id);
+   if (!isCatalogID(id)) throw fail("unavailable", t("Apple Music won't play this song"));
+@@ -336,32 +300,33 @@ export async function stream({ id, quality }: { id: string; quality?: string }):
+   }
+   needAccount();
+   let song = await resolve(id);
++  checkPlaybackGeneration(expected);
+   try {
+     return await play(id, song);
+   } catch (e) {
++    checkPlaybackGeneration(expected);
+     if (!song.kept || codeOf(e) || (e as { stale?: boolean }).stale === false) throw e;
+     // What was kept no longer opens, as Apple may have moved the audio: ask again.
+     forget(id);
+     song = await resolve(id);
++    checkPlaybackGeneration(expected);
+     return await play(id, song);
+   }
+ }
+ 
+ async function play(id: string, song: Resolved): Promise<Stream> {
+-  let base: string | null = null;
+-  if (!helperMissing()) {
+-    try {
+-      base = await helperBase();
+-    } catch (e) {
+-      // Not allowed to start programs: neither would ffmpeg be.
+-      if (codeOf(e)) throw e;
+-      if (!helperMissing())
+-        console.log(`Apple Music: playing through ffmpeg, as amhelper didn't start: ${(e as Error).message}`);
+-    }
+-  }
+-  if (base) {
+-    const { url, loudness } = await viaHelper(base, id, song);
+-    return { url, type: "m4a", quality: "high", bitRate: 256000, ...soundCheck(loudness) };
+-  }
+-  return { url: await serve(song.media, song.key), type: "aac", quality: "high", bitRate: 256000 };
++  const expected = playbackGeneration();
++  const base = await helperBase();
++  checkPlaybackGeneration(expected);
++  const { url, loudness } = await viaHelper(base, id, song);
++  checkPlaybackGeneration(expected);
++  return { url, type: "m4a", quality: "high", bitRate: 256000, ...soundCheck(loudness) };
++}
++
++// Account changes invalidate pending work before stopping the shared helper.
++export function resetPlayback(): void {
++  resetHelper();
++  keptSongs = null;
++  resolving.clear();
++  wanted = null;
+ }

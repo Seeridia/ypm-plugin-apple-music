@@ -56,5 +56,7 @@
   "Enter a name for the playlist.": "请输入歌单名称。",
   "Apple Music did not return the new playlist.": "Apple Music 没有返回新歌单。",
   "Sign in to play Apple Music songs.": "登录后才能播放 Apple Music 歌曲。",
-  "Allow Apple Music to start programs in its settings, to play songs": "请在插件设置中允许 Apple Music 运行本机程序，以播放歌曲。"
+  "Allow Apple Music to start programs in its settings, to play songs": "请在插件设置中允许 Apple Music 运行本机程序，以播放歌曲。",
+  "Apple Music playback supports Windows x64 and macOS Apple Silicon in this plugin.": "此版本插件支持在 Windows x64 和 macOS Apple Silicon 上播放 Apple Music，暂不支持当前系统或架构。",
+  "The Apple Music playback helper could not start. Reinstall the plugin and check permission to run programs. On macOS, also check the helper's executable permission.": "Apple Music 播放助手未能启动。请重新安装插件，并检查是否已允许运行本机程序；macOS 还需检查助手的执行权限。"
 }

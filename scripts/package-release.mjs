@@ -16,9 +16,23 @@ if (manifest.main !== "index.mjs" || manifest.icon !== "icon.png") {
 const files = [
   "plugin.json", "index.mjs", "account.mjs", "browse.mjs", "catalog.mjs",
   "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs",
-  "icon.png", "locales/zh-CN.json", "bin/amhelper",
+  "icon.png", "locales/zh-CN.json", "bin/amhelper", "bin/amhelper.exe",
 ];
 const name = `ypm-plugin-apple-music-${manifest.version}.zip`;
+const windowsHelper = await readFile(join(plugin, "bin/amhelper.exe"));
+const peOffset = windowsHelper.length >= 64 ? windowsHelper.readUInt32LE(0x3c) : -1;
+if (windowsHelper.toString("ascii", 0, 2) !== "MZ" || peOffset < 0 ||
+    peOffset + 6 > windowsHelper.length || windowsHelper.readUInt32LE(peOffset) !== 0x4550 ||
+    windowsHelper.readUInt16LE(peOffset + 4) !== 0x8664) {
+  throw new Error("Expected a Windows x64 amhelper.exe");
+}
+const macHelper = await readFile(join(plugin, "bin/amhelper"));
+if (macHelper.length < 8 || macHelper.readUInt32LE(0) !== 0xfeedfacf || macHelper.readUInt32LE(4) !== 0x0100000c) {
+  throw new Error("Expected a macOS arm64 amhelper");
+}
+if (JSON.stringify(manifest.permissions.process) !== JSON.stringify(["bin/amhelper", "bin/amhelper.exe"])) {
+  throw new Error("Expected only the two bundled playback helpers in process permissions");
+}
 await mkdir(dist, { recursive: true });
 const work = await mkdtemp(join(dist, ".package-"));
 try {

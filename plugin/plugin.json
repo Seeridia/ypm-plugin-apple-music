@@ -1,7 +1,7 @@
 {
   "id": "apple-music-catalog",
   "name": "Apple Music Catalog",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "icon": "icon.png",
   "minAppVersion": "3.0.0",
   "description": "Explore Apple Music, play songs and radio, and browse your library.",
@@ -13,7 +13,7 @@
   ],
   "permissions": {
     "network": ["music.apple.com", "amp-api.music.apple.com", "play.music.apple.com", "play.itunes.apple.com", "*.itunes.apple.com", "*.mzstatic.com"],
-    "process": ["bin/amhelper", "ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+    "process": ["bin/amhelper", "bin/amhelper.exe"]
   },
   "settings": [
     {
