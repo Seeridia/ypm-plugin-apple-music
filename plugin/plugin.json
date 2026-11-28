@@ -1,0 +1,41 @@
+{
+  "id": "apple-music-catalog",
+  "name": "Apple Music Catalog",
+  "version": "0.5.1",
+  "icon": "icon.png",
+  "minAppVersion": "3.0.0",
+  "description": "Explore Apple Music, play songs and radio, and browse your library.",
+  "main": "index.mjs",
+  "playback": "stream",
+  "navigation": [
+    { "builtin": "home" },
+    { "title": "Charts", "page": "charts" }
+  ],
+  "permissions": {
+    "network": ["music.apple.com", "amp-api.music.apple.com", "play.music.apple.com", "play.itunes.apple.com", "*.itunes.apple.com", "*.mzstatic.com"],
+    "process": ["bin/amhelper", "ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+  },
+  "settings": [
+    {
+      "key": "mediaUserToken",
+      "label": "Media User Token",
+      "type": "password",
+      "help": "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.",
+      "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
+    },
+    {
+      "key": "storefront",
+      "label": "Search storefront",
+      "help": "Apple's public search results vary by storefront. Pasted links use their own storefront first.",
+      "type": "select",
+      "options": [
+        { "value": "US", "label": "United States" },
+        { "value": "CN", "label": "China mainland" },
+        { "value": "TW", "label": "Taiwan" },
+        { "value": "HK", "label": "Hong Kong" },
+        { "value": "JP", "label": "Japan" },
+        { "value": "GB", "label": "United Kingdom" }
+      ]
+    }
+  ]
+}
