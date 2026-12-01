@@ -2,14 +2,34 @@ import { findCatalog, parseMusicLink } from "./catalog.mjs";
 import { error, hasSession } from "./account.mjs";
 import { personalStation } from "./browse.mjs";
 import { toItem, toTracks } from "./library.mjs";
+import * as libraryFunctions from "./library.mjs";
+import * as browseFunctions from "./browse.mjs";
+import { liked as originalLiked } from "./favorites.mjs";
+import { lyrics as originalLyrics } from "./lyrics.mjs";
+import { stream as originalStream } from "./playback.mjs";
+import { signOut as originalSignOut } from "./account.mjs";
+import { requestMotionArtwork, resetMotionArtwork, withMotionArtwork } from "./motion-artwork.mjs";
 
-export { account, signIn, signOut } from "./account.mjs";
-export { addToPlaylist, album, artist, createPlaylist, library, playlist, playlists } from "./library.mjs";
+export { account, signIn } from "./account.mjs";
+export { addToPlaylist, createPlaylist, playlists } from "./library.mjs";
 export { suggest } from "./catalog.mjs";
-export { browse, home, recent, station } from "./browse.mjs";
-export { liked, isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
-export { lyrics } from "./lyrics.mjs";
-export { stream } from "./playback.mjs";
+export { isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
+
+export async function album(params) { return withMotionArtwork(await libraryFunctions.album(params)); }
+export async function artist(params) { return withMotionArtwork(await libraryFunctions.artist(params)); }
+export async function library(params) { return withMotionArtwork(await libraryFunctions.library(params)); }
+export async function playlist(params) { return withMotionArtwork(await libraryFunctions.playlist(params)); }
+export async function browse(params) { return withMotionArtwork(await browseFunctions.browse(params)); }
+export async function home(params) { return withMotionArtwork(await browseFunctions.home(params)); }
+export async function recent(params) { return withMotionArtwork(await browseFunctions.recent(params)); }
+export async function station(params) { return withMotionArtwork(await browseFunctions.station(params)); }
+export async function liked(params) { return withMotionArtwork(await originalLiked(params)); }
+export function stream(params) { requestMotionArtwork(params?.id); return originalStream(params); }
+export function lyrics(params) { requestMotionArtwork(params?.id); return originalLyrics(params); }
+export async function signOut(params) {
+  try { return await originalSignOut(params); }
+  finally { resetMotionArtwork(); }
+}
 
 const openAction = "open-apple-music";
 const stationAction = "play-personal-station";
@@ -17,7 +37,7 @@ const stationAction = "play-personal-station";
 export async function search({ query = "", kind = "tracks", offset = 0 }) {
   const { items, more, storefront } = await findCatalog(query.trim(), kind, offset);
   const results = kind === "tracks" ? toTracks(items, storefront) : items.map((item) => toItem(item, storefront));
-  return { [kind]: results, more };
+  return withMotionArtwork({ [kind]: results, more });
 }
 
 export function trackMenu({ track }) {

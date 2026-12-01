@@ -25,25 +25,36 @@
 - 浏览个人曲库、新建私人歌单和添加歌曲，支持歌曲红心和专辑收藏。
 - 播放 Apple Music 全曲和个人及近期点播电台。发现页有电台入口，歌曲菜单可打开个人电台或原始网页。
 - 支持逐字或逐行同步歌词及可用翻译。歌曲和专辑优先请求 1600×1600 封面。
+- 加载歌曲列表时在后台准备前两张不同专辑的方形动态封面，播放时继续预缓存下一首；未准备好或资源不可用时使用静态封面。
+
+### 动态封面
+
+动态封面来自 Apple 提供的视频，由随包的精简 FFmpeg 转成循环 WebP，默认最长边 512 像素、15 fps。无需另外安装 FFmpeg，也没有功能开关；需要和音频播放一样允许插件运行本机程序。
+
+加载歌曲列表时，插件优先使用已完成的动态封面缓存，本地缓存查询的等待预算为 200 毫秒；查询未及时完成时继续在后台处理，本次先使用原静态图片地址。未命中的前两张不同专辑在后台下载、转码，不阻塞列表返回。同专辑和并发加载共用缓存查询，缓存命中后在内存中复用动态图片路径，不再逐首下载静态封面或创建展示副本。WebP 压缩计算等级从 4 调至 2，保持 512 像素、15 fps 和画质参数 75，以适当增加缓存文件体积换取更快转换；已有动态缓存继续复用。
+
+播放时继续利用宿主的下一首预加载请求，最多同时运行一个转码任务，另保留两个待处理专辑。网络或转码失败后的重试间隔为 30 秒；Apple 明确未提供方形动态视频的专辑在当前插件实例内 6 小时后再查，重新加载插件可提前重新查询。首次遇到未缓存的专辑通常先显示静态封面；已经显示为静态的本次歌曲不会主动换图，之后重新加载歌曲数据可使用准备好的缓存。随机切歌、宿主缓存命中或转换尚未完成时仍可能显示静态封面。播放页与其他使用同一图片的地方都可能显示动画，歌曲暂停时动画继续循环。
+
+为控制三个平台的插件下载体积，随包 FFmpeg **只保留 H.264 视频解码**；只有 HEVC 等不支持格式、没有方形动态资源或获取失败时，自动使用静态封面。原始视频临时文件会在任务结束后清理，展示文件保存在插件数据目录的 `motion-artwork/` 下，供宿主恢复播放队列时继续读取。
 
 ## 播放与兼容性
 
-全曲使用 **AAC 256 kbps**。实际可播放内容取决于 Apple Music 订阅、地区及曲目版权。插件自带 `amhelper`，支持 Windows x64、macOS Apple Silicon 和 Linux x64，无需安装 Go 或 FFmpeg。Apple Music 资料库中的个人上传 M4A 也由该助手播放。
+全曲使用 **AAC 256 kbps**。实际可播放内容取决于 Apple Music 订阅、地区及曲目版权。插件自带 `amhelper` 和封面专用精简 FFmpeg，支持 Windows x64、macOS Apple Silicon 和 Linux x64，无需另外安装 Go 或 FFmpeg。Apple Music 资料库中的个人上传 M4A 也由 `amhelper` 播放。
 
-每个插件实例共享一个助手。助手在启动时自动分配本机端口，播放器和预下载可以同时读取同一个音频地址。
+每个插件实例的音频播放共享一个助手。助手在启动时自动分配本机端口，播放器和预下载可以同时读取同一个音频地址。封面任务使用同一随包助手程序的独立模式及单个转码进程。
 
 YesPlayMusic 3.0.0 在应用内解压远程 ZIP 时会丢失 Unix 执行权限。遇到助手无法启动时，先检查是否已开启「运行本机程序」。从链接安装后，还可以按系统运行以下命令，再重新加载插件。
 
 macOS Apple Silicon
 
 ```sh
-chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper"
+chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper" "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/ffmpeg-motion"
 ```
 
 Linux x64
 
 ```sh
-chmod u+x "${XDG_DATA_HOME:-$HOME/.local/share}/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper-linux-x64"
+chmod u+x "${XDG_DATA_HOME:-$HOME/.local/share}/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper-linux-x64" "${XDG_DATA_HOME:-$HOME/.local/share}/YesPlayMusic/plugins/apple-music-catalog/bin/ffmpeg-motion-linux-x64"
 ```
 
 YesPlayMusic 3.0.0 的异步播放错误回调存在未完整重置加载状态的问题；本插件不能修改主程序的状态。如果其他网络或播放器错误发生后同一首歌仍无法重试，可先切到另一首歌。本次修复不代表该主程序问题已经解决。
