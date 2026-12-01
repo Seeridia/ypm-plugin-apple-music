@@ -8,7 +8,8 @@ import { liked as originalLiked } from "./favorites.mjs";
 import { lyrics as originalLyrics } from "./lyrics.mjs";
 import { stream as originalStream } from "./playback.mjs";
 import { signOut as originalSignOut } from "./account.mjs";
-import { requestMotionArtwork, resetMotionArtwork, withMotionArtwork } from "./motion-artwork.mjs";
+import { motionArtworkStatus, requestMotionArtwork, resetMotionArtwork, withMotionArtwork } from "./motion-artwork.mjs";
+import { diagnosticsEnabled, diagnosticsPath, flushDiagnostics, recordDiagnostic } from "./diagnostics.mjs";
 
 export { account, signIn } from "./account.mjs";
 export { addToPlaylist, createPlaylist, playlists } from "./library.mjs";
@@ -33,6 +34,8 @@ export async function signOut(params) {
 
 const openAction = "open-apple-music";
 const stationAction = "play-personal-station";
+const diagnosticsAction = "check-motion-diagnostics";
+const diagnosticsPathAction = "copy-motion-diagnostics-path";
 
 export async function search({ query = "", kind = "tracks", offset = 0 }) {
   const { items, more, storefront } = await findCatalog(query.trim(), kind, offset);
@@ -42,6 +45,10 @@ export async function search({ query = "", kind = "tracks", offset = 0 }) {
 
 export function trackMenu({ track }) {
   const items = [];
+  if (diagnosticsEnabled()) {
+    items.push({ id: diagnosticsAction, title: host.t("Check motion artwork status") });
+    items.push({ id: diagnosticsPathAction, title: host.t("Copy diagnostic log path") });
+  }
   if (hasSession()) items.push({ id: stationAction, title: host.t("Play Your Station") });
   const link = parseMusicLink(track.url);
   if (link?.type === "song" && link.id === track.id) {
@@ -51,6 +58,16 @@ export function trackMenu({ track }) {
 }
 
 export async function menuAction({ id, track }) {
+  if (id === diagnosticsAction || id === diagnosticsPathAction) {
+    if (!diagnosticsEnabled()) return { toast: host.t("Enable diagnostic logging in the plugin settings first.") };
+    if (id === diagnosticsPathAction) return { copy: diagnosticsPath() };
+    const seq = recordDiagnostic("motion.snapshot", motionArtworkStatus());
+    const status = await flushDiagnostics();
+    if (seq && status.acknowledged >= seq) return { toast: host.t("Motion artwork status saved to the diagnostic log.") };
+    if (status.capped) return { toast: host.t("Diagnostic log limit reached. Reload the plugin to record more.") };
+    if (status.lastError) return { toast: `${host.t("Could not write the diagnostic log. Check program permission and the plugin data directory.")} ${status.lastError.message ?? ""}` };
+    return { toast: host.t("Diagnostic log is still being written. Try the status check again shortly.") };
+  }
   if (id === stationAction) {
     if (!hasSession()) throw error("signIn", "Sign in to play Apple Music songs.");
     const station = await personalStation();

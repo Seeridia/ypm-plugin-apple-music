@@ -37,6 +37,7 @@ try {
   execFileSync("git", ["apply", "--check", join(root, "patches/mygo-helper-only.patch")], { cwd: work, env: patchEnv });
   execFileSync("git", ["apply", join(root, "patches/mygo-helper-only.patch")], { cwd: work, env: patchEnv });
   await copyFile(join(root, "patches/motion-helper.go"), join(work, "helper/motion.go"));
+  await copyFile(join(root, "patches/diagnostics-helper.go"), join(work, "helper/diagnostics.go"));
   const result = await build({
     stdin: {
       contents: 'export { resolveAAC, soundCheck, uploadLink } from "./src/playback.ts";',

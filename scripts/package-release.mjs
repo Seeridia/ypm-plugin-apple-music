@@ -19,7 +19,7 @@ const licenses = ["licenses/FFmpeg-LGPL-2.1.txt", "licenses/libwebp-COPYING.txt"
   "licenses/Zig-MIT.txt", "licenses/musl-COPYRIGHT.txt", "licenses/MinGW-w64-COPYING.txt", "licenses/LLVM-runtime-LICENSE.txt"];
 const files = [
   "plugin.json", "index.mjs", "account.mjs", "browse.mjs", "catalog.mjs",
-  "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs", "playback.mjs", "motion-artwork.mjs",
+  "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs", "playback.mjs", "motion-artwork.mjs", "diagnostics.mjs",
   "icon.png", "locales/zh-CN.json", ...helpers, ...encoders, ...licenses,
 ];
 const name = `ypm-plugin-apple-music-${manifest.version}.zip`;

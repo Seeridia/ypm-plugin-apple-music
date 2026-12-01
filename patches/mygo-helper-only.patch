@@ -370,6 +370,7 @@ diff --git a/src/playback.ts b/src/playback.ts
 -}
 +export { soundCheck } from "./soundcheck.ts";
 diff --git a/helper/main.go b/helper/main.go
+index ca2a318..8db9297 100644
 --- a/helper/main.go
 +++ b/helper/main.go
 @@ -1,38 +1,6 @@
@@ -414,7 +415,7 @@ diff --git a/helper/main.go b/helper/main.go
  package main
  
  import (
-@@ -58,11 +26,8 @@ import (
+@@ -58,11 +26,9 @@ import (
  )
  
  type config struct {
@@ -423,12 +424,13 @@ diff --git a/helper/main.go b/helper/main.go
 -	Cache   string `json:"cache"`   // a folder to keep keys and songs in; "" for none
 -	Covers  string `json:"covers"`  // a folder to keep playlist covers in; "" for none
 -	Uploads string `json:"uploads"` // a folder to keep uploaded songs in; "" for none
++	Diagnostics string `json:"diagnostics"`
 +	Motion  string `json:"motion"`
 +	Uploads string `json:"uploads"`
  }
  
  func main() {
-@@ -77,13 +42,9 @@ func main() {
+@@ -77,13 +43,13 @@ func main() {
  	if err := json.Unmarshal(line, &cfg); err != nil {
  		log.Fatalf("config: %v", err)
  	}
@@ -439,6 +441,10 @@ diff --git a/helper/main.go b/helper/main.go
 -		if w, err = newWrapper(cfg.Wrapper, cfg.Token, st); err != nil {
 -			log.Fatal(err)
 -		}
++	if cfg.Diagnostics != "" {
++		runDiagnostics(cfg.Diagnostics, in)
++		return
++	}
 +	if cfg.Motion != "" {
 +		runMotion(cfg.Motion, in)
 +		return

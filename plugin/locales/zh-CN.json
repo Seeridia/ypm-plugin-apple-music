@@ -1,4 +1,13 @@
 {
+  "Enable diagnostic logging": "启用诊断日志",
+  "Off by default. Record motion artwork timing, fallback reasons and errors to diagnostics/motion-artwork.log in this plugin's data directory. Requires permission to run programs. Use a song's menu to check status or copy the log path.": "默认关闭。开启后将动态封面耗时、回退原因和错误记录到本插件数据目录的 diagnostics/motion-artwork.log，需要允许运行本机程序。歌曲右键菜单可检查状态或复制日志路径。",
+  "Check motion artwork status": "检查动态封面状态",
+  "Copy diagnostic log path": "复制诊断日志路径",
+  "Enable diagnostic logging in the plugin settings first.": "请先在插件设置中启用诊断日志。",
+  "Motion artwork status saved to the diagnostic log.": "动态封面运行状态已写入诊断日志。",
+  "Diagnostic log limit reached. Reload the plugin to record more.": "本次诊断日志已达容量上限，重新加载插件后可继续记录。",
+  "Could not write the diagnostic log. Check program permission and the plugin data directory.": "无法写入诊断日志，请检查运行本机程序权限及插件数据目录是否可写。",
+  "Diagnostic log is still being written. Try the status check again shortly.": "诊断日志仍在写入，请稍后再次检查状态。",
   "Apple Music Catalog": "Apple Music 曲库",
   "Explore Apple Music, play songs and radio, and browse your library.": "探索 Apple Music、播放歌曲和电台，并浏览个人曲库。",
   "Search and play Apple Music songs, and browse your library.": "搜索和播放 Apple Music 歌曲，并浏览个人曲库。",

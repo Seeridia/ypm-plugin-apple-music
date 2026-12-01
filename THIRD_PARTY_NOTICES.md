@@ -16,6 +16,8 @@
 
 助手的封面模式由本仓库 `patches/motion-helper.go` 实现，构建时复制到固定上游源码的临时副本；`patches/mygo-helper-only.patch` 增加该模式的启动分支。原有 AAC 和上传播放继续使用独立实例，封面模式不接收账号令牌。
 
+可选诊断文件由本仓库 `patches/diagnostics-helper.go` 实现，通过同一补丁增加独立的 `diagnostics` 启动模式。构建脚本将该文件一并复制到临时源码副本，再重建三个平台的 `amhelper`；不增加第三方依赖或重建 FFmpeg。诊断实例只接收脱敏后的逐行 JSON，不接收账号令牌、不提供网络服务。构建脚本隔离临时目录的 Git 父仓库发现，并在替换产物前校验播放模块的必需导出，避免使用项目内临时目录时跳过补丁。
+
 `plugin/bin/ffmpeg-motion.exe`（Windows x64）、`plugin/bin/ffmpeg-motion`（macOS arm64）及 `plugin/bin/ffmpeg-motion-linux-x64`（Linux x64）由 [FFmpeg 9.1](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) 和 [libwebp 1.6.0](https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz) 构建。FFmpeg 使用 LGPL-2.1-or-later 配置，未启用 GPL 或 nonfree 组件；libwebp 使用其上游 BSD 许可及专利授权。原文随包保存在 `plugin/licenses/`。
 
 重建命令为 `node scripts/build-motion-ffmpeg.mjs`，使用 Windows、Git Bash、MinGW make，以及脚本自动下载并校验的 Zig **0.17.0**、CMake **4.2.0** 和 Ninja **1.13.2**。全部源码归档和工具链的 SHA-256 固定在脚本中。可通过 `BASH_BINARY`、`MAKE_BINARY`、`ZIG_BINARY`、`CMAKE_BINARY` 和 `NINJA_BINARY` 指定已安装工具。默认构建目录为被忽略的 `dist/build/motion/`，全部目标成功后才更新随包文件；`--target=windows|macos|linux` 仅生成单目标诊断产物。
