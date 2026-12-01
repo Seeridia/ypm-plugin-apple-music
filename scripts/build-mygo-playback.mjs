@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { chmod, cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -29,9 +29,16 @@ try {
   await cp(join(source, "helper"), join(work, "helper"), { recursive: true });
   const playback = join(work, "src/playback.ts");
   await writeFile(playback, (await readFile(playback, "utf8")).replaceAll("\r\n", "\n"));
-  execFileSync("git", ["apply", "--check", join(root, "patches/mygo-helper-only.patch")], { cwd: work });
-  execFileSync("git", ["apply", join(root, "patches/mygo-helper-only.patch")], { cwd: work });
-  await build({
+  const helperMain = join(work, "helper/main.go");
+  await writeFile(helperMain, (await readFile(helperMain, "utf8")).replaceAll("\r\n", "\n"));
+  // A project-local TEMP must not make git apply treat this disposable copy
+  // as a subdirectory of our repository and silently skip the patch paths.
+  const patchEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(work) };
+  execFileSync("git", ["apply", "--check", join(root, "patches/mygo-helper-only.patch")], { cwd: work, env: patchEnv });
+  execFileSync("git", ["apply", join(root, "patches/mygo-helper-only.patch")], { cwd: work, env: patchEnv });
+  await copyFile(join(root, "patches/motion-helper.go"), join(work, "helper/motion.go"));
+  await copyFile(join(root, "patches/diagnostics-helper.go"), join(work, "helper/diagnostics.go"));
+  const result = await build({
     stdin: {
       contents: 'export { resolveAAC, soundCheck, uploadLink } from "./src/playback.ts";',
       resolveDir: work,
@@ -47,7 +54,12 @@ try {
     target: "es2022",
     minify: false,
     legalComments: "inline",
+    metafile: true,
   });
+  const output = Object.values(result.metafile.outputs).find(item => item.entryPoint);
+  if (JSON.stringify(output?.exports?.slice().sort()) !== JSON.stringify(["resolveAAC", "soundCheck", "uploadLink"])) {
+    throw new Error("Expected the patched AAC playback exports; refusing to replace build outputs");
+  }
   const bundled = await readFile(join(work, "mygo-playback.mjs"), "utf8");
   const targets = [
     ["windows", "amd64", "amhelper.exe"],

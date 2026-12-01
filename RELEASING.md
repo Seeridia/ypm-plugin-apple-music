@@ -5,7 +5,7 @@
 [plugin/plugin.json](plugin/plugin.json) 是 YesPlayMusic 读取的清单。它位于源码的 `plugin/` 目录和发行 ZIP 的根目录。
 
 - `id` 和 `name` 是必填项。入口 `main` 指向同目录的 `index.mjs`，图标 `icon` 指向 `icon.png`。运行时能力由入口模块的导出函数声明，例如 `search`、`lyrics` 和 `stream`。
-- `permissions.network` 列出插件访问的 Apple 服务。`permissions.process` 声明 `bin/amhelper`、`bin/amhelper.exe` 和 `bin/amhelper-linux-x64`，运行仍需用户在 YesPlayMusic 里授权。
+- `permissions.network` 列出插件访问的 Apple 服务。`permissions.process` 声明三个平台的 `amhelper` 与 `ffmpeg-motion` 文件，运行仍需用户在 YesPlayMusic 里授权。
 - `settings` 提供备用登录令牌和搜索地区，`navigation` 声明首页和排行榜入口。`author` 可按需填写。
 
 ## 版本与发行包
@@ -49,6 +49,32 @@ node scripts/verify-live.mjs
 - YesPlayMusic 3.0.0：用户确认正常播放、预下载切歌、连续下一首至少 20 次、返回同一首及拖动进度全部通过。用户从托盘退出后，进程检查确认没有遗留助手。
 - 固定上游 Go 助手的现有测试、曲库 US/CN 搜索、全部 JavaScript 模块语法、发行 ZIP 完整性和两个助手架构检查通过。重新构建的播放模块及两个二进制哈希一致。
 - macOS Apple Silicon 仅完成交叉编译、架构和打包检查；尚未进行 macOS 实机播放验收。
+
+## 动态封面构建与验收
+
+- 助手扩展遵循原固定上游及 Go 工具链，通过 `node scripts/build-mygo-playback.mjs <上游目录>` 重建；精简转码程序通过 `node scripts/build-motion-ffmpeg.mjs` 重建。源码、工具链校验和许可说明见 `THIRD_PARTY_NOTICES.md`。
+- 打包前确认三个平台的转码程序与许可文件齐全。运行修改模块的语法检查及 `node scripts/verify-playback.mjs`，再运行 `node scripts/package-release.mjs`；记录 ZIP 字节数与变更前基线的差值。
+- 验收预取完成后切到下一首、同专辑连续歌曲、未完成时静态回退、快速切歌不堆积任务，以及音频和拖动进度正常。当前已经显示静态的封面不要求播放中更新。
+- 三个平台分别记录构建、真实转码及宿主显示结果。交叉编译成功不代表 macOS/Linux 的桌面显示已验收；没有实际检查的项目保持待测。
+
+### 动态封面性能检查（2026-11-30）
+
+- 列表仅等待已完成缓存查询，等待预算 200 毫秒；未命中时后台准备。按专辑合并并发查询、在内存复用完成路径；缺少动态视频的目录结果在实例内保留 6 小时，临时错误仍隔 30 秒重试。首次未缓存时通常显示静态封面，需后续重新加载歌曲数据才能使用动图。
+- Windows x64、公开专辑 LIVING THINGS（518869932）、不使用账号：原封面处理约 10,069 毫秒返回；最终实现约 44 毫秒返回静态地址，后台 5,129 毫秒完成，再次加载直接命中。时间为封面附加处理，未包含页面其他目录请求，单样本不代表所有专辑。
+- 同一 H.264 文件交错比较两轮：WebP 压缩等级 4 的编码耗时为 8,810 / 9,103 毫秒，等级 2 为 4,062 / 4,212 毫秒，平均减少约 54%；文件从 1,795,146 增至 1,930,814 字节（约 7.6%）。均为 512 像素、15 fps、画质参数 75、300 帧及无限循环。已有缓存无需重转。
+- 9 项隔离场景通过，覆盖并发同专辑、慢助手、静态回退、缓存复用、重试、快速切歌优先级、重置和转码失败；现有 6 项播放回归通过。宿主界面、macOS/Linux 运行仍待实测；本次未同步已安装插件。
+
+## 独立诊断日志构建与验收
+
+- 日志默认关闭，通过插件自己的 `diagnostics` 布尔设置启用，使用现有本机程序授权。新增运行模块 `diagnostics.mjs` 必须包含在发行 ZIP 内；保持原插件 ID、最低宿主版本和网络权限。
+- 修改诊断模块或日志助手后运行 `node scripts/verify-diagnostics.mjs`。脚本不使用账号、不联网：隔离场景验证开关、脱敏、延迟、错误和静态回退；当前支持的平台还会实际启动随包助手，检查文件写入、轮换、容量限制和 JS 到助手的连通。它只在 `dist/` 创建本次临时目录，结束时清理，不读取已安装插件数据。
+- 修改助手源码后按现有固定上游与 Go 1.27.3 重建三个平台，运行 `node scripts/verify-playback.mjs` 和 `node scripts/package-release.mjs`。交叉编译不能代替对应系统上的运行验证。
+- 宿主验收应覆盖开启日志后复现封面问题、歌曲菜单状态检查、复制路径、关闭开关，以及权限不足提示。核对日志与宿主 `app.log` 独立，单条不含凭据或完整媒体 URL；状态报告只说明插件可观察的过程，不证明宿主已显示动图。
+
+### 本地验证记录（2026-12-01）
+
+- 修改模块的 Node 语法检查、诊断检查脚本及现有 6 项播放回归通过。Windows x64 真实随包助手验证 UTF-8 写入确认、轮换、会话容量限制、存储失败、无效输入与关闭 stdin 后退出；另通过真实 JavaScript 日志模块到助手的连通及脱敏文件内容检查。
+- 按固定上游和 Go 1.27.3 重建 Windows x64、macOS arm64、Linux x64 助手，发行 ZIP 架构和压缩完整性检查通过。未重建 FFmpeg，未使用真实账号联网取流，未同步已安装插件；YesPlayMusic/QuickJS 宿主界面、macOS/Linux 日志运行仍待实测。
 
 ## 按需上传 GitHub Release
 

@@ -13,9 +13,15 @@
   ],
   "permissions": {
     "network": ["music.apple.com", "amp-api.music.apple.com", "play.music.apple.com", "play.itunes.apple.com", "*.itunes.apple.com", "*.mzstatic.com"],
-    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64"]
+    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64", "bin/ffmpeg-motion", "bin/ffmpeg-motion.exe", "bin/ffmpeg-motion-linux-x64"]
   },
   "settings": [
+    {
+      "key": "diagnostics",
+      "label": "Enable diagnostic logging",
+      "type": "boolean",
+      "help": "Off by default. Record motion artwork timing, fallback reasons and errors to diagnostics/motion-artwork.log in this plugin's data directory. Requires permission to run programs. Use a song's menu to check status or copy the log path."
+    },
     {
       "key": "mediaUserToken",
       "label": "Media User Token",
