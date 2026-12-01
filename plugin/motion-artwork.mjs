@@ -1,10 +1,17 @@
-import { publicCatalog } from "./account.mjs";
-import { catalogStorefront } from "./catalog.mjs";
+import { personalClient, publicCatalog } from "./account.mjs";
+import { catalogStorefront, parseMusicLink } from "./catalog.mjs";
 import { diagnosticError, diagnosticsEnabled, diagnosticsStatus, recordDiagnostic } from "./diagnostics.mjs";
 
 const records = new Map();
 const cached = new Map();
 const retryAfter = new Map();
+// Public catalog identities only; never persist account or signed media data.
+const mappings = new Map();
+const mappingStorageKey = "appleMusicMotionAlbumsV1";
+const mappingLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+let mappingsLoaded = false;
+let mappingSaveTimer;
+let cacheLookupTail = Promise.resolve();
 let helper;
 let blockedUntil = 0;
 let epoch = 0;
@@ -38,10 +45,13 @@ export function motionArtworkStatus() {
     helper: helper ? (helper.started ? "ready" : "starting") : "stopped",
     helperRetryInMs: Math.max(0, blockedUntil - now), running,
     activeTask: activeTask ? { ...activeTask, elapsedMs: now - activeTask.startedAt } : null,
-    queue: queue.map(({ albumId, storefront }) => ({ albumId, storefront })),
+    queue: queue.map(({ albumId, storefront }) => ({ albumId, storefront, stage: albumId ? "prepare" : "resolve_album" })),
     cache: { trackedSongs: records.size, checkedAlbums: cached.size,
       readyAlbums: [...cached.values()].filter(state => state.path).length,
       pendingLookups: [...cached.values()].filter(state => state.pending).length },
+    mapping: { knownSongs: [...mappings.values()].filter(item => item.albumId && now - item.checkedAt < mappingLifetimeMs).length,
+      coolingSongs: [...mappings.values()].filter(item => item.retryAt > now).length,
+      unresolvedSongs: [...records.values()].filter(entry => !entry.albumId).length },
     coolingAlbums: [...retryAfter.values()].filter(until => until > now).length,
     cooldowns: [...retryAfter].filter(([, until]) => until > now).slice(0, 20)
       .map(([key, until]) => {
@@ -49,7 +59,8 @@ export function motionArtworkStatus() {
         return { albumId: entry?.albumId, storefront: entry?.storefront, retryInMs: until - now };
       }),
     lastFailure, diagnostics: diagnosticsStatus(),
-    limits: { cacheWaitMs, cacheRetryMs, queue: 2, encodeMs: 45000 },
+    limits: { cacheWaitMs, cacheRetryMs, cacheBatch: 200, cacheConcurrency: 1,
+      queue: 2, encodeMs: 45000, persistedMappings: 500, mappingLifetimeMs },
   };
 }
 
@@ -71,29 +82,36 @@ async function findCached(entries, currentEpoch) {
     }
   }
   if (missing.length) {
-    const lookup = (async () => {
-      const started = Date.now();
-      try {
-        const response = await call("present", {
-          generation: host.crypto.md5(`cache:${currentEpoch}`),
-          tracks: missing.map(({ key }) => ({ key, id: key, url: "" })),
-        }, 3000);
-        if (epoch !== currentEpoch) return;
-        for (const { key, state } of missing) {
-          const path = response.paths?.[key];
-          if (response.ready?.includes(key) && typeof path === "string" && path) state.path = path;
-        }
-        note("cache_lookup", { albums: missing.length, hits: missing.filter(({ state }) => state.path).length, elapsedMs: Date.now() - started });
-      } catch (cause) {
-        failed("cache_lookup", cause, { albums: missing.length, elapsedMs: Date.now() - started });
-        // A failed cache probe must never hold up a catalog response.
-      } finally {
-        for (const { state } of missing) {
-          state.pending = undefined;
-          state.checkAfter = Date.now() + cacheRetryMs;
+    // Serialize disk probes across lists, and respect the helper's 200-item
+    // limit without limiting which songs may receive an already-ready path.
+    const lookup = cacheLookupTail.then(async () => {
+      for (let offset = 0; offset < missing.length; offset += 200) {
+        const batch = missing.slice(offset, offset + 200);
+        const started = Date.now();
+        try {
+          if (epoch !== currentEpoch) return;
+          const response = await call("present", {
+            generation: host.crypto.md5(`cache:${currentEpoch}`),
+            tracks: batch.map(({ key }) => ({ key, id: key, url: "" })),
+          }, 3000);
+          if (epoch !== currentEpoch) return;
+          for (const { key, state } of batch) {
+            const path = response.paths?.[key];
+            if (response.ready?.includes(key) && typeof path === "string" && path) state.path = path;
+          }
+          note("cache_lookup", { albums: batch.length, hits: batch.filter(({ state }) => state.path).length, elapsedMs: Date.now() - started });
+        } catch (cause) {
+          failed("cache_lookup", cause, { albums: batch.length, elapsedMs: Date.now() - started });
+          // A failed cache probe must never hold up a catalog response.
+        } finally {
+          for (const { state } of batch) {
+            state.pending = undefined;
+            state.checkAfter = Date.now() + cacheRetryMs;
+          }
         }
       }
-    })();
+    });
+    cacheLookupTail = lookup.catch(() => {});
     for (const { state } of missing) state.pending = lookup;
     pending.add(lookup);
   }
@@ -142,8 +160,10 @@ async function service() {
       } catch (cause) {
         failed("helper_start", cause, { elapsedMs: Date.now() - started, stderr: stderr(attempt.process), retryInMs: 60000 });
         attempt.process?.kill();
-        if (helper === attempt) helper = undefined;
-        blockedUntil = Date.now() + 60000;
+        if (helper === attempt) {
+          helper = undefined;
+          blockedUntil = Date.now() + 60000;
+        }
         throw cause;
       } finally {
         if (timer !== undefined) clearTimeout(timer);
@@ -185,18 +205,132 @@ async function call(path, body, timeout = 30000) {
   }
 }
 
-function remember(track, next) {
-  const linked = /^([a-z]{2}):(\d+)$/.exec(track.album?.id ?? "")
-    || /music\.apple\.com\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d+)/i.exec(track.url ?? "");
-  if (!linked || !/^\d+$/.test(track.id ?? "") || !/^https:\/\//.test(track.album?.imageUrl ?? "")) return null;
-  const storefront = linked[1].toLowerCase() || catalogStorefront();
-  const albumId = linked[2];
-  const key = host.crypto.md5(`motion-v1:${storefront}:${albumId}:512:15:75`);
-  const entry = { id: track.id, storefront, albumId, key, next };
+function defaultStorefront() {
+  // An ID-only request has no source region. Prefer the account's region, then
+  // the configured search region (whose documented default is US). Never probe
+  // other regions after a miss.
+  try {
+    const region = personalClient().storefront;
+    if (/^[a-z]{2}$/.test(region)) return region;
+  } catch { /* Browsing the public catalog does not require an account. */ }
+  return catalogStorefront();
+}
+
+function albumLink(value) {
+  try {
+    const url = new URL(value);
+    if (url.origin !== "https://music.apple.com" || url.username || url.password) return null;
+    return /^\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d+)\/?$/i.exec(url.pathname);
+  } catch { return null; }
+}
+
+function loadMappings() {
+  if (mappingsLoaded) return;
+  mappingsLoaded = true;
+  try {
+    const saved = host.storage.get(mappingStorageKey);
+    if (!Array.isArray(saved)) return;
+    for (const item of saved.slice(-500)) {
+      if (!item || typeof item.id !== "string" || !/^\d+$/.test(item.id) || !/^[a-z]{2}$/.test(item.storefront) ||
+          typeof item.albumId !== "string" || !/^\d+$/.test(item.albumId) || !Number.isFinite(item.checkedAt) ||
+          item.checkedAt > Date.now() || Date.now() - item.checkedAt >= mappingLifetimeMs) continue;
+      mappings.set(`${item.storefront}:${item.id}`, {
+        id: item.id, storefront: item.storefront, albumId: item.albumId, checkedAt: item.checkedAt,
+      });
+    }
+  } catch (cause) { failed("mapping_read", cause); }
+}
+
+function persistMappings() {
+  mappingSaveTimer = undefined;
+  try {
+    host.storage.set(mappingStorageKey, [...mappings.values()]
+      .filter(item => item.albumId && Date.now() - item.checkedAt < mappingLifetimeMs).slice(-500));
+  } catch (cause) { failed("mapping_write", cause); }
+}
+
+function saveMapping(entry, albumId) {
+  const key = `${entry.storefront}:${entry.id}`;
+  const previous = mappings.get(key);
+  // Coalesce list-sized writes and avoid rewriting unchanged mappings on every
+  // metadata load. Expired identities are revalidated on demand.
+  if (previous?.albumId === albumId && Date.now() - previous.checkedAt < 24 * 60 * 60 * 1000) return;
+  mappings.delete(key);
+  mappings.set(key, { id: entry.id, storefront: entry.storefront, albumId, checkedAt: Date.now() });
+  while (mappings.size > 3000) mappings.delete(mappings.keys().next().value);
+  if (mappingSaveTimer === undefined) mappingSaveTimer = setTimeout(persistMappings, 250);
+}
+
+function applyAlbum(entry, albumId) {
+  entry.albumId = albumId;
+  entry.key = host.crypto.md5(`motion-v1:${entry.storefront}:${albumId}:512:15:75`);
+}
+
+function mappingFor(entry) {
+  const item = mappings.get(`${entry.storefront}:${entry.id}`);
+  if (item?.albumId && Date.now() - item.checkedAt < mappingLifetimeMs) return item;
+  return item?.retryAt > Date.now() ? item : null;
+}
+
+function remember(track, next, recovering = false) {
+  if (!/^\d+$/.test(track.id ?? "")) return null;
+  loadMappings();
+  const linked = /^([a-z]{2}):(\d+)$/.exec(track.album?.id ?? "") || albumLink(track.url);
+  const song = parseMusicLink(track.url);
+  // Recovering an old queue may supply only an ID. A previously observed region
+  // is more reliable than the account/search fallback, but never overrides a link.
+  const known = recovering ? [...mappings.values()].reverse().find(item => item.id === track.id &&
+    item.albumId && Date.now() - item.checkedAt < mappingLifetimeMs) : null;
+  const storefront = linked?.[1]?.toLowerCase()
+    || (song?.type === "song" && song.id === track.id ? song.storefront : null)
+    || known?.storefront || defaultStorefront();
+  // Keep task inputs independent of later list loads while a helper is using
+  // them. Only this entry's own background resolution may update its album.
+  const entry = { id: track.id, storefront, key: `song:${storefront}:${track.id}`, next };
+  if (linked) { applyAlbum(entry, linked[2]); saveMapping(entry, linked[2]); }
+  else {
+    const mapping = mappingFor(entry);
+    if (mapping?.albumId) applyAlbum(entry, mapping.albumId);
+  }
   records.delete(track.id);
   records.set(track.id, entry);
   while (records.size > 3000) records.delete(records.keys().next().value);
   return entry;
+}
+
+async function resolveAlbum(entry, currentEpoch) {
+  const mapping = mappingFor(entry);
+  if (mapping?.albumId) { applyAlbum(entry, mapping.albumId); return true; }
+  if (mapping?.retryAt > Date.now()) return false;
+  const key = `${entry.storefront}:${entry.id}`;
+  const started = Date.now();
+  try {
+    const result = await publicCatalog(`/v1/catalog/${entry.storefront}/songs/${entry.id}?include=albums`);
+    if (currentEpoch !== epoch) return false;
+    if (!Array.isArray(result?.data)) throw new Error("Invalid catalog song response");
+    const song = result.data.find(item => item.id === entry.id && item.type === "songs");
+    const album = song?.relationships?.albums?.data?.find(item => item.type === "albums" && /^\d+$/.test(item.id));
+    const linked = albumLink(song?.attributes?.url);
+    const albumId = album?.id || (linked?.[1]?.toLowerCase() === entry.storefront ? linked[2] : null);
+    if (!albumId) {
+      mappings.set(key, { retryAt: Date.now() + 6 * 60 * 60 * 1000 });
+      note("mapping_unavailable", { storefront: entry.storefront, reason: "no_public_album", retryInMs: 6 * 60 * 60 * 1000 });
+      return false;
+    }
+    applyAlbum(entry, albumId);
+    saveMapping(entry, albumId);
+    note("mapping_resolved", { albumId, storefront: entry.storefront, elapsedMs: Date.now() - started });
+    return true;
+  } catch (cause) {
+    if (currentEpoch !== epoch) return false;
+    const absent = cause.code === "unavailable";
+    const retryInMs = absent ? 6 * 60 * 60 * 1000 : 30000;
+    mappings.set(key, { retryAt: Date.now() + retryInMs });
+    failed("resolve_album", cause, { storefront: entry.storefront, reason: absent ? "song_unavailable" : "lookup_failed", retryInMs });
+    return false;
+  } finally {
+    while (mappings.size > 3000) mappings.delete(mappings.keys().next().value);
+  }
 }
 
 function copyResult(value, tracks, depth = 0) {
@@ -226,13 +360,12 @@ export async function withMotionArtwork(value) {
   }
   if (!batch.length) { note("list", { tracks: tracks.length, eligible: 0, reason: "ineligible_metadata" }); return result; }
   const currentEpoch = epoch;
-  const selected = batch.slice(0, 200);
-  const albums = [...new Map(selected.map(({ entry }) => [entry.key, entry])).values()];
+  const albums = [...new Map(batch.filter(({ entry }) => entry.albumId).map(({ entry }) => [entry.key, entry])).values()];
   const lookup = findCached(albums, currentEpoch);
   // Disk hits should be used before deciding what to convert. If the helper is
   // slow to start, let lookup/prefetch continue after the page has returned.
   void lookup.then(() => {
-    if (epoch === currentEpoch && Date.now() >= blockedUntil) schedule(albums.slice(0, 2), false);
+    if (epoch === currentEpoch && Date.now() >= blockedUntil) schedule(batch.map(({ entry }) => entry), false);
   });
   let timer;
   let budgetExpired = false;
@@ -243,21 +376,28 @@ export async function withMotionArtwork(value) {
   }
   if (epoch !== currentEpoch) return result;
   let hits = 0;
-  for (const { track, entry } of selected) {
+  for (const { track, entry } of batch) {
     const path = cached.get(entry.key)?.path;
     if (path) { track.album.imageUrl = path; hits++; }
   }
   note("list", { tracks: tracks.length, eligible: batch.length, skipped: tracks.length - batch.length,
-    batchLimited: batch.length - selected.length, albums: albums.length, dynamicPaths: hits,
+    unresolved: batch.filter(({ entry }) => !entry.albumId).length, albums: albums.length, dynamicPaths: hits,
     staticImages: tracks.length - hits, budgetExpired, budgetMs: cacheWaitMs, elapsedMs: Date.now() - started,
-    reason: hits === selected.length ? "cache_ready" : "static_fallback_pending_or_unavailable" });
+    reason: hits === batch.length ? "cache_ready" : "static_fallback_pending_or_unavailable" });
   return result;
 }
 
 export function requestMotionArtwork(id) {
-  const entry = records.get(id);
-  if (!entry) { note("request_skipped", { reason: "track_not_registered" }); return; }
-  note("requested", { albumId: entry.albumId, storefront: entry.storefront, source: "playback_or_preload" });
+  const registered = records.has(id);
+  let entry = records.get(id) || remember({ id }, undefined, true);
+  if (!entry) { note("request_skipped", { reason: "no_catalog_song_id" }); return; }
+  if (entry.albumId && !mappingFor(entry)?.albumId) {
+    // A long-lived plugin instance must also revalidate expired mappings, while
+    // retaining the region observed when the song originally reached us.
+    entry = { ...entry, albumId: undefined, key: `song:${entry.storefront}:${entry.id}` };
+    records.set(id, entry);
+  }
+  note("requested", { albumId: entry.albumId, storefront: entry.storefront, registered, source: "playback_or_preload" });
   const next = records.get(entry.next);
   // stream/lyrics may be called for either playback or the host's next-track
   // preload. The protocol exposes no queue or "isPreload" flag; this is best effort.
@@ -272,15 +412,19 @@ function schedule(entries, urgent = true) {
   for (const entry of urgent ? [...entries, ...queue] : [...queue, ...entries]) {
     if (entry.key === activeKey) skipped.active++;
     else if (isReady(entry.key)) skipped.cached++;
-    else if ((retryAfter.get(entry.key) ?? 0) > Date.now()) {
+    else if (retryTime(entry) > Date.now()) {
       skipped.cooldown++;
-      note("cooldown", { albumId: entry.albumId, storefront: entry.storefront, retryInMs: retryAfter.get(entry.key) - Date.now() });
+      note("cooldown", { albumId: entry.albumId, storefront: entry.storefront, retryInMs: retryTime(entry) - Date.now() });
     } else if (unique.has(entry.key)) skipped.duplicate++;
-    if (entry.key !== activeKey && !isReady(entry.key) && (retryAfter.get(entry.key) ?? 0) <= Date.now()) unique.set(entry.key, entry);
+    if (entry.key !== activeKey && !isReady(entry.key) && retryTime(entry) <= Date.now() && !unique.has(entry.key)) unique.set(entry.key, entry);
   }
   queue = [...unique.values()].slice(0, 2);
   note("scheduled", { source: urgent ? "playback_or_preload" : "browse", queued: queue.length, capacitySkipped: Math.max(0, unique.size - 2), skipped });
   if (!running && queue.length) void drain();
+}
+
+function retryTime(entry) {
+  return Math.max(retryAfter.get(entry.key) ?? 0, entry.albumId ? 0 : mappingFor(entry)?.retryAt ?? 0);
 }
 
 async function drain() {
@@ -289,12 +433,22 @@ async function drain() {
   try {
     while (queue.length && currentEpoch === epoch) {
       const entry = queue.shift();
-      if (isReady(entry.key)) continue;
+      if (isReady(entry.key) || retryTime(entry) > Date.now()) continue;
       activeKey = entry.key;
       const task = { jobId: `${currentEpoch}-${++taskNumber}`, albumId: entry.albumId, storefront: entry.storefront, stage: "cache", startedAt: Date.now() };
       activeTask = task;
       note("task_start", task);
       try {
+        if (!entry.albumId) {
+          task.stage = "resolve_album";
+          if (!await resolveAlbum(entry, currentEpoch) || currentEpoch !== epoch) {
+            note("task_end", { ...task, available: false, reason: "album_unresolved", cancelled: currentEpoch !== epoch });
+            continue;
+          }
+          activeKey = entry.key;
+          task.albumId = entry.albumId;
+        }
+        if (isReady(entry.key) || retryTime(entry) > Date.now()) continue;
         const available = await convert(entry, currentEpoch);
         if (currentEpoch === epoch && !available) {
           retryAfter.set(entry.key, Date.now() + 6 * 60 * 60 * 1000);
@@ -364,7 +518,9 @@ async function convert(entry, currentEpoch) {
     if (currentEpoch !== epoch) throw new Error("Motion artwork reset");
     cached.delete(entry.key);
     await findCached([entry], currentEpoch);
-    note("cache_committed", { jobId: task?.jobId, albumId: entry.albumId, pathReady: isReady(entry.key) });
+    note("cache_committed", { jobId: task?.jobId, albumId: entry.albumId, pathReady: isReady(entry.key),
+      delivery: "awaiting_metadata_reload" });
+    if (!isReady(entry.key)) throw new Error("Committed motion cache is unavailable");
     return true;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -388,4 +544,8 @@ export function resetMotionArtwork() {
   records.clear();
   cached.clear();
   retryAfter.clear();
+  cacheLookupTail = Promise.resolve();
+  if (mappingSaveTimer !== undefined) { clearTimeout(mappingSaveTimer); persistMappings(); }
+  mappings.clear();
+  mappingsLoaded = false;
 }

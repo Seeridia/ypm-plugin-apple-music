@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
 import { signOut, stream } from "../plugin/index.mjs";
 import { resetPlayback } from "../plugin/playback.mjs";
+import { resetMotionArtwork } from "../plugin/motion-artwork.mjs";
 
 const developerToken = `test.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.test`;
 const account = { id: "account-a", userToken: "test-user-a", storefront: "us" };
@@ -13,6 +14,7 @@ const originalFetch = globalThis.fetch;
 let storage;
 let processes;
 let requests;
+let playbackFetch;
 
 function child(command) {
   const exited = Promise.withResolvers();
@@ -54,13 +56,18 @@ beforeEach(() => {
     spawn: child,
     crypto: { md5: (value) => createHash("md5").update(value).digest("hex") },
   };
-  globalThis.fetch = async (url, options) => {
+  playbackFetch = async (url, options) => {
     requests.push({ url: new URL(url), options });
     return Response.json({ loudness: { lkfs: -18 } });
   };
+  // ID-only stream requests also schedule public artwork lookups. Keep these
+  // independent of audio mocks/counters; no motion resource exists in this fixture.
+  globalThis.fetch = (url, ...args) => new URL(url).hostname === "amp-api.music.apple.com"
+    ? Promise.resolve(Response.json({ data: [] })) : playbackFetch(url, ...args);
 });
 
 afterEach(() => {
+  resetMotionArtwork();
   resetPlayback();
   globalThis.fetch = originalFetch;
 });
@@ -98,8 +105,8 @@ test("recovers from a synchronous spawn failure and a malformed handshake", asyn
 });
 
 test("re-registers a song when its helper exits during preparation", async () => {
-  const next = globalThis.fetch;
-  globalThis.fetch = async (...args) => {
+  const next = playbackFetch;
+  playbackFetch = async (...args) => {
     if (processes.length === 1) {
       processes[0].kill();
       throw new TypeError("fetch failed");
@@ -113,7 +120,7 @@ test("re-registers a song when its helper exits during preparation", async () =>
 
 test("asks Apple again when the helper reports a stale cached media URL", async () => {
   const urls = [];
-  globalThis.fetch = async (url, options) => {
+  playbackFetch = async (url, options) => {
     urls.push(new URL(url).hostname);
     if (urls.length === 1) return Response.json({ code: "media" }, { status: 502 });
     assert.equal(options.headers.Authorization, `Bearer ${developerToken}`);
@@ -128,7 +135,7 @@ test("asks Apple again when the helper reports a stale cached media URL", async 
 test("rejects old requests on sign-out and routes personal uploads to the new account's helper", async () => {
   const registered = Promise.withResolvers();
   const response = Promise.withResolvers();
-  globalThis.fetch = () => {
+  playbackFetch = () => {
     registered.resolve();
     return response.promise;
   };
@@ -141,7 +148,7 @@ test("rejects old requests on sign-out and routes personal uploads to the new ac
   storage.set("appleMusicAccount", { ...account, id: "account-b", userToken: "test-user-b" });
   host.platform = "linux";
   host.arch = "amd64";
-  globalThis.fetch = async (url, options) => {
+  playbackFetch = async (url, options) => {
     if (new URL(url).hostname === "play.music.apple.com") {
       assert.equal(options.headers["X-Apple-Music-User-Token"], "test-user-b");
       assert.deepEqual(JSON.parse(options.body), {
@@ -168,7 +175,7 @@ test("rejects old requests on sign-out and routes personal uploads to the new ac
 test("stops a fresh AAC lookup when the account changes while the playlist is loading", async () => {
   const loading = Promise.withResolvers();
   const playlist = Promise.withResolvers();
-  globalThis.fetch = async (url) => {
+  playbackFetch = async (url) => {
     const hostname = new URL(url).hostname;
     if (hostname === "play.music.apple.com") {
       return Response.json({ songList: [{ "hls-playlist-url": "https://media.apple.com/a.m3u8" }] });
