@@ -1,8 +1,9 @@
-import { error, hasSession, personalClient } from "./account.mjs";
+import { error, hasSession, onSessionReset, personalClient } from "./account.mjs";
 import { parseCatalogId } from "./catalog.mjs";
-import { allPages, findLibraryId, invalidateLibrary, toTracks } from "./library.mjs";
+import { findLibraryId, invalidateLibrary, libraryPath, libraryPlaylists } from "./library.mjs";
+import { toTracks } from "./models.mjs";
+import { pageOffset, visiblePages } from "./pagination.mjs";
 
-const libraryPath = "/v1/me/library";
 const songRatingsPath = "/v1/me/ratings/songs";
 const pageSize = 100;
 const libraryIds = {
@@ -23,17 +24,62 @@ async function getIfAvailable(client, path) {
   }
 }
 
-export async function liked({ offset = 0 } = {}) {
-  const client = personalClient();
-  const playlists = await allPages(client, `${libraryPath}/playlists?limit=${pageSize}`);
-  const favorites = playlists.find(({ id, attributes }) =>
-    libraryIds.playlists.test(id) && attributes?.canDelete === false && !attributes.hasCatalog,
-  );
-  if (!favorites) return { tracks: [], more: false };
+const pages = visiblePages();
+let favoriteLookup;
 
-  const params = new URLSearchParams({ limit: String(pageSize), offset: String(offset), include: "catalog" });
-  const page = await getIfAvailable(client, `${libraryPath}/playlists/${favorites.id}/tracks?${params}`);
-  return { tracks: toTracks(page?.data ?? [], client.storefront), more: Boolean(page?.next) };
+onSessionReset(() => {
+  favoriteLookup = undefined;
+  pages.clear();
+});
+
+function favoritePlaylist(client) {
+  if (favoriteLookup?.until > Date.now()) return favoriteLookup.job;
+  const job = libraryPlaylists(client).then((entries) => {
+    const fixed = entries.filter(({ id, attributes }) =>
+      libraryIds.playlists.test(id) && attributes?.canDelete === false && !attributes.hasCatalog,
+    );
+    // Apple doesn't expose a dedicated favorites playlist ID in the library response.
+    const names = /^(?:favou?rite songs|最愛歌曲|最爱歌曲|最喜愛的歌曲|最喜爱的歌曲|喜愛的歌曲|喜爱的歌曲|喜愛歌曲|喜爱歌曲|收藏歌曲|お気に入りの曲|즐겨찾는 노래|lieblingssongs|morceaux favoris|canciones favoritas|brani preferiti|músicas favoritas)$/iu;
+    const named = fixed.filter((item) => names.test(item.attributes.name?.trim() ?? ""));
+    return named.length === 1 ? named[0].id : null;
+  });
+  favoriteLookup = { until: Date.now() + 60_000, job };
+  void job.catch(() => { if (favoriteLookup?.job === job) favoriteLookup = undefined; });
+  return job;
+}
+
+export async function favoritePage(offset) {
+  const client = personalClient();
+  const read = (id) => pages.read({
+    offset: pageOffset(offset),
+    get: client.get,
+    first: `${libraryPath}/playlists/${id}/tracks?limit=${pageSize}&include=catalog`,
+    map: (items) => toTracks(items, client.storefront),
+  });
+  let id = await favoritePlaylist(client);
+  if (id) {
+    try {
+      return await read(id);
+    } catch (err) {
+      if (err.code !== "unavailable") throw err;
+      favoriteLookup = undefined;
+      pages.clear();
+      id = await favoritePlaylist(client);
+      if (id) {
+        try {
+          return await read(id);
+        } catch (retry) {
+          if (retry.code !== "unavailable") throw retry;
+        }
+      }
+    }
+  }
+  return { items: [], more: false, previous: 0 };
+}
+
+export async function liked({ offset = 0 } = {}) {
+  const { items: tracks, more } = await favoritePage(offset);
+  return { tracks, more };
 }
 
 export async function isLiked({ ids = [] } = {}) {
@@ -70,7 +116,9 @@ export async function like({ id, on }) {
   } else {
     await client.delete(path);
   }
-  invalidateLibrary("playlists");
+  pages.clear();
+  if (on) favoriteLookup = undefined;
+  host.cache?.invalidate?.("browse/favorites");
 }
 
 function addToLibrary(client, group, id) {
@@ -89,7 +137,8 @@ async function saveResource(group, id, on) {
   if (on) {
     if (!catalog) return;
     await addToLibrary(client, group, catalog.id);
-    invalidateLibrary(group);
+    const details = group === "albums" ? "album" : "playlist";
+    invalidateLibrary(group, undefined, `${details}/${id}`);
     return;
   }
 
@@ -112,7 +161,8 @@ async function saveResource(group, id, on) {
   } catch (err) {
     if (err.code !== "unavailable") throw err;
   }
-  invalidateLibrary(group, ownId);
+  const details = group === "albums" ? "album" : "playlist";
+  invalidateLibrary(group, ownId, ...(catalog ? [`${details}/${id}`] : []));
 }
 
 export async function saveAlbum({ id, on }) {

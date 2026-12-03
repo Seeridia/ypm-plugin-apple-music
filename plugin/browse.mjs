@@ -1,12 +1,14 @@
 import { error, hasSession, personalClient, publicCatalog } from "./account.mjs";
 import { catalogStorefront } from "./catalog.mjs";
-import { liked } from "./favorites.mjs";
-import { artworkUrl, toItem, toTracks } from "./library.mjs";
+import { favoritePage } from "./favorites.mjs";
+import { artworkUrl, toItem, toTracks } from "./models.mjs";
+import { pages } from "./pagination.mjs";
 
 const stationId = /^[a-z0-9][a-z0-9._-]*$/i;
-const recentPageSize = 10;
-const favoritesPageSize = 100; // The offset step used by liked().
 const hitsCurator = "1526756058"; // Apple Music Hits
+const genres = new Map([
+  ["14", "Pop"], ["21", "Rock"], ["18", "Hip-Hop/Rap"], ["11", "Jazz"], ["5", "Classical"],
+]);
 const chartKinds = [
   { type: "songs", slot: "tracks", title: "Top Songs", style: "songs" },
   { type: "albums", slot: "albums", title: "Top Albums", style: "shelf" },
@@ -19,17 +21,33 @@ function catalogItems(resources, type, storefront) {
     .map((item) => toItem(item, storefront));
 }
 
-async function chartSections(storefront, limit, kinds = chartKinds) {
+async function chartSections(storefront, limit, kinds = chartKinds, genre = "") {
   const types = kinds.map(({ type }) => type).join(",");
-  const body = await publicCatalog(`/v1/catalog/${storefront}/charts?types=${types}&limit=${limit}`);
+  const params = new URLSearchParams({ types, limit: String(limit) });
+  if (genre) params.set("genre", genre);
+  const body = await publicCatalog(`/v1/catalog/${storefront}/charts?${params}`);
   const sections = [];
   for (const { type, slot, title, style } of kinds) {
     const charts = body?.results?.[type] ?? [];
     const chart = charts.find((item) => item.chart === "most-played") ?? charts[0];
     const items = type === "songs" ? toTracks(chart?.data, storefront) : catalogItems(chart?.data, type, storefront);
-    if (items.length) sections.push({ title: host.t(title), style, [slot]: items });
+    if (items.length) sections.push({
+      title: host.t(title), style, [slot]: items,
+      ...(limit < 100 && chart?.next ? { morePage: `charts/${genre || "all"}/${type}` } : {}),
+    });
   }
   return sections;
+}
+
+export async function hotSearches() {
+  const [section] = await chartSections(catalogStorefront(), 10, chartKinds.slice(0, 1));
+  const words = new Map();
+  for (const track of section?.tracks ?? []) {
+    if (track.name && !words.has(track.name)) {
+      words.set(track.name, { word: track.name, hint: track.artists.map(({ name }) => name).join(", ") });
+    }
+  }
+  return [...words.values()];
 }
 
 async function recommendationSections(client) {
@@ -55,11 +73,10 @@ async function recommendationSections(client) {
 
 async function recentTracks(client, limit) {
   const songs = [];
-  for (let offset = 0; offset < limit; offset += recentPageSize) {
-    const path = `/v1/me/recent/played/tracks?types=songs,library-songs&limit=${recentPageSize}&offset=${offset}`;
-    const body = await client.get(path);
-    songs.push(...(body?.data ?? []));
-    if (!body?.next) break;
+  const params = new URLSearchParams({ types: "songs,library-songs", limit: String(Math.min(limit, 30)) });
+  for await (const page of pages(client.get, `/v1/me/recent/played/tracks?${params}`)) {
+    songs.push(...(page.data ?? []));
+    if (songs.length >= limit) break;
   }
   return toTracks(songs, client.storefront).slice(0, limit);
 }
@@ -90,6 +107,12 @@ async function ownStation(client) {
     if (item) return item;
   }
   return null;
+}
+
+export async function songStation(id) {
+  const client = personalClient();
+  const body = await client.get(`/v1/catalog/${client.storefront}/songs/${id}/station`);
+  return (body?.data ?? []).map((item) => stationItem(item, "Radio")).find(Boolean) ?? null;
 }
 
 export async function personalStation() {
@@ -151,8 +174,9 @@ export async function home() {
 
 export async function browse({ page = "" } = {}) {
   const signedIn = hasSession();
-  const favoritePage = /^favorites(?::([1-9]\d*))?$/.exec(page);
-  const active = favoritePage ? "favorites" : page;
+  const favorite = /^favorites(?:[:/]([1-9]\d*))?$/.exec(page);
+  const charts = /^charts(?:\/(all|\d+)(?:\/(songs|albums|playlists))?)?$/.exec(page);
+  const active = favorite ? "favorites" : charts ? "charts" : page;
   if ((active === "radio" || active === "favorites") && !signedIn) {
     throw error("signIn", "Sign in to browse your Apple Music library.");
   }
@@ -162,18 +186,15 @@ export async function browse({ page = "" } = {}) {
   const tab = tabs.find((item) => item.selected);
   if (!tab) throw error("unsupported", "This Apple Music page is unavailable.");
 
-  if (favoritePage) {
-    const offset = Number(favoritePage[1] ?? 0);
-    if (!Number.isSafeInteger(offset + favoritesPageSize) || offset % favoritesPageSize !== 0) {
-      throw error("unsupported", "This Apple Music page is unavailable.");
-    }
-    const { tracks, more } = await liked({ offset });
+  if (favorite) {
+    const offset = Number(favorite[1] ?? 0);
+    if (!Number.isSafeInteger(offset)) throw error("unsupported", "This Apple Music page is unavailable.");
+    const { items: tracks, more, previous } = await favoritePage(offset);
     const choices = [];
     if (offset > 0) {
-      const previous = offset - favoritesPageSize;
-      choices.push({ title: host.t("Previous Page"), page: previous ? `favorites:${previous}` : "favorites" });
+      choices.push({ title: host.t("Previous Page"), page: previous ? `favorites/${previous}` : "favorites" });
     }
-    if (more) choices.push({ title: host.t("Next Page"), page: `favorites:${offset + favoritesPageSize}` });
+    if (more) choices.push({ title: host.t("Next Page"), page: `favorites/${offset + tracks.length}` });
     return {
       title: tab.title,
       sections: tracks.length ? [{ title: tab.title, style: "songs", tracks }] : [],
@@ -184,11 +205,20 @@ export async function browse({ page = "" } = {}) {
 
   const storefront = catalogStorefront();
   let sections;
+  let filters;
   if (page === "radio") {
     const modes = await stationModes(personalClient());
     sections = modes.length ? [{ style: "modes", modes }] : [];
-  } else if (page === "charts") {
-    sections = await chartSections(storefront, 100);
+  } else if (charts) {
+    const [, rawGenre, type] = charts;
+    const genre = rawGenre && rawGenre !== "all" ? rawGenre : "";
+    if (genre && !genres.has(genre)) throw error("unsupported", "This Apple Music page is unavailable.");
+    const kinds = type ? chartKinds.filter((kind) => kind.type === type) : chartKinds;
+    sections = await chartSections(storefront, type ? 100 : 24, kinds, genre);
+    filters = [[
+      { title: host.t("All Genres"), page: "charts", selected: !genre },
+      ...[...genres].map(([key, title]) => ({ title: host.t(title), page: `charts/${key}`, selected: genre === key })),
+    ]];
   } else {
     const [editorial, popular] = await Promise.allSettled([
       publicCatalog(`/v1/catalog/${storefront}/apple-curators/${hitsCurator}/playlists?limit=24`),
@@ -199,5 +229,5 @@ export async function browse({ page = "" } = {}) {
     sections.push(...(popular.value ?? []));
     if (!sections.length && popular.status === "rejected") throw popular.reason;
   }
-  return { title: tab.title, subtitle: page === "charts" ? storefront.toUpperCase() : "", sections, tabs };
+  return { title: tab.title, subtitle: charts ? storefront.toUpperCase() : "", sections, tabs, filters };
 }

@@ -1,47 +1,31 @@
-const webOrigin = "https://music.apple.com";
-const apiOrigin = "https://amp-api.music.apple.com";
-const userAgent =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+import { checkedApiPath, error, publicCatalog, requestApple, requestPlayback, sendListeningEvent, userAgent, webOrigin } from "./apple-api.mjs";
+import { artworkUrl } from "./models.mjs";
+
+export { error, publicCatalog } from "./apple-api.mjs";
+
 const sessionKey = "appleMusicAccount";
-const developerTokenKey = "appleMusicDeveloperToken";
 const givenTokenKey = "appleMusicGivenToken";
 const profileKey = "appleMusicProfile";
-const playbackEndpoints = new Map([
-  ["playback", "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback"],
-  ["license", "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"],
-]);
 const storefrontPath = "/v1/me/storefront";
 const profileKept = 24 * 60 * 60 * 1000;
 
 let loginAttempt = 0;
-let developerTokenValue = "";
-let developerTokenRefresh;
-let forgetLibrary = () => {};
-let resetPlayback = () => {};
+let sessionGeneration = 0;
+let checkingSetting;
+let profileRequest;
+const sessionResetters = [];
 
-export function setPlaybackResetter(reset) {
-  resetPlayback = reset;
-}
-
-export function setLibraryResetter(reset) {
-  forgetLibrary = typeof reset === "function" ? reset : () => {};
-}
-
-export function error(code, text) {
-  return Object.assign(new Error(host.t(text)), { code });
-}
-
-function codedError(code, text, cause) {
-  return Object.assign(new Error(text, cause === undefined ? undefined : { cause }), { code });
+export function onSessionReset(reset) {
+  sessionResetters.push(reset);
 }
 
 function savedSession() {
   return host.storage.get(sessionKey);
 }
 
-function currentSession(id) {
+function currentSession(id, generation) {
   const session = savedSession();
-  if (session?.id !== id) throw error("signIn", "The Apple Music account changed.");
+  if (session?.id !== id || generation !== sessionGeneration) throw error("signIn", "The Apple Music account changed.");
   return session;
 }
 
@@ -70,8 +54,8 @@ function cookieValue(cookie, name) {
   return "";
 }
 
-function givenMediaUserToken() {
-  const given = host.setting("mediaUserToken").trim();
+function givenMediaUserToken(value = host.setting("mediaUserToken")) {
+  const given = typeof value === "string" ? value.trim() : "";
   if (!given) return "";
   if (/(^|[\s;])media-user-token=/.test(given)) {
     return cookieValue(given.replace(/^cookie:\s*/i, ""), "media-user-token");
@@ -83,149 +67,6 @@ function validUserToken(token) {
   return typeof token === "string" && /^[\x21-\x7e]{1,8192}$/.test(token);
 }
 
-function jwtExpiry(token) {
-  try {
-    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    const claims = JSON.parse(atob(part + "=".repeat((4 - (part.length % 4)) % 4)));
-    return Number.isFinite(claims.exp) ? claims.exp * 1000 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function validDeveloperToken(token) {
-  return (
-    typeof token === "string" &&
-    token.length <= 4096 &&
-    /^[\w-]+\.[\w-]+\.[\w-]+$/.test(token) &&
-    jwtExpiry(token) > Date.now() + 5 * 60_000
-  );
-}
-
-function cachedDeveloperToken() {
-  if (validDeveloperToken(developerTokenValue)) return developerTokenValue;
-
-  const saved = host.storage.get(developerTokenKey);
-  if (validDeveloperToken(saved)) {
-    developerTokenValue = saved;
-    return saved;
-  }
-
-  // Keep an existing 0.2 session usable while it still has a valid credential.
-  const legacy = savedSession()?.developerToken ?? host.setting("developerToken").trim();
-  if (validDeveloperToken(legacy)) {
-    developerTokenValue = legacy;
-    host.storage.set(developerTokenKey, legacy);
-    return legacy;
-  }
-  return "";
-}
-
-async function fetchText(url) {
-  const response = await fetch(url, {
-    headers: { "User-Agent": userAgent },
-    redirect: "follow",
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) {
-    throw new Error(`${host.t("Apple Music web player request failed.")} (HTTP ${response.status})`);
-  }
-  return response.text();
-}
-
-async function refreshDeveloperToken(rejected = "") {
-  if (developerTokenRefresh) return developerTokenRefresh;
-  developerTokenRefresh = (async () => {
-    const cached = cachedDeveloperToken();
-    if (cached && cached !== rejected) return cached;
-
-    const page = await fetchText(`${webOrigin}/us/browse`);
-    const found = new Set(page.match(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]+/g) ?? []);
-    const scripts = [
-      ...new Set(page.match(/\/assets\/index[~-][^"'\s]+\.js/g) ?? []),
-    ].slice(0, 12);
-    for (const path of scripts) {
-      const script = await fetchText(webOrigin + path);
-      for (const token of script.match(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]+/g) ?? []) {
-        if (validDeveloperToken(token)) found.add(token);
-      }
-    }
-
-    const token = [...found].find((candidate) => validDeveloperToken(candidate) && candidate !== rejected);
-    if (!token) {
-      throw error("failed", "Could not read the Apple Music web player token.");
-    }
-    developerTokenValue = token;
-    host.storage.set(developerTokenKey, token);
-    return token;
-  })();
-  try {
-    return await developerTokenRefresh;
-  } finally {
-    developerTokenRefresh = undefined;
-  }
-}
-
-async function developerToken(fresh = false, rejected = "") {
-  if (!fresh) {
-    const cached = cachedDeveloperToken();
-    if (cached && cached !== rejected) return cached;
-  }
-  return refreshDeveloperToken(rejected);
-}
-
-function checkedApiPath(path) {
-  const url = new URL(path, apiOrigin);
-  if (
-    url.origin !== apiOrigin ||
-    url.username ||
-    url.password ||
-    !/^\/v1\/(?:me(?:\/|$)|catalog(?:\/|$)|storefronts$)/.test(url.pathname)
-  ) {
-    throw error("failed", "Apple Music returned an invalid API link.");
-  }
-  return url;
-}
-
-async function appleRequest(url, token, userToken, options = {}) {
-  const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Origin: webOrigin,
-    Referer: `${webOrigin}/`,
-    "User-Agent": userAgent,
-    Accept: "application/json",
-  };
-  if (userToken) headers[options.userHeader ?? "media-user-token"] = userToken;
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
-
-  const response = await fetch(url, {
-    method,
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    redirect: "error",
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (response.status === 401) {
-    throw Object.assign(error("signIn", "Apple Music authorization was rejected. Sign in again."), {
-      status: 401,
-    });
-  }
-  if (response.status === 403) {
-    throw Object.assign(error("signIn", "Apple Music authorization was rejected. Sign in again."), {
-      status: 403,
-    });
-  }
-  if (response.status === 404) {
-    throw error("unavailable", "This Apple Music item is unavailable.");
-  }
-  if (!response.ok) {
-    const message = `${host.t("Apple Music request failed.")} (HTTP ${response.status})`;
-    throw Object.assign(new Error(message), { status: response.status });
-  }
-  return response.status === 204 || response.status === 202 ? null : response.json();
-}
-
 function readStorefront(result) {
   const id = result?.data?.[0]?.id;
   if (typeof id !== "string" || !/^[a-z]{2}$/.test(id)) {
@@ -235,253 +76,266 @@ function readStorefront(result) {
 }
 
 async function verifySession(userToken) {
-  const token = await developerToken();
-  const result = await appleRequest(checkedApiPath(storefrontPath).href, token, userToken);
-  return readStorefront(result);
+  return readStorefront(await requestApple(checkedApiPath(storefrontPath).href, { userToken }));
 }
 
-function clearSessionStorage() {
-  host.storage.remove(sessionKey);
+function replaceSession(session) {
+  sessionGeneration++;
+  if (session) host.storage.set(sessionKey, session);
+  else host.storage.remove(sessionKey);
   host.storage.remove(profileKey);
-  resetPlayback();
-  forgetLibrary();
+  for (const reset of sessionResetters) reset();
 }
 
-function sessionId(userToken) {
-  return host.crypto.md5(userToken);
+function settingFingerprint(token) {
+  return token ? `md5:${host.crypto.md5(token)}` : "";
 }
 
-async function useGivenToken() {
-  const given = givenMediaUserToken();
-  const used = host.storage.get(givenTokenKey) ?? "";
-  if (given === used) return;
+function appliedSetting() {
+  const stored = host.storage.get(givenTokenKey);
+  if (!stored || /^md5:[0-9a-f]{32}$/.test(stored)) return stored ?? "";
+  const fingerprint = settingFingerprint(stored);
+  host.storage.set(givenTokenKey, fingerprint);
+  return fingerprint;
+}
 
-  if (given && /[\s;,]/.test(given)) {
+function markSetting(fingerprint) {
+  if (fingerprint) host.storage.set(givenTokenKey, fingerprint);
+  else host.storage.remove(givenTokenKey);
+}
+
+function validateGiven(token) {
+  if (/[\s;,]/.test(token) || !validUserToken(token)) {
     throw error("setup", "That isn't a media-user-token. Paste the value of the media-user-token cookie.");
   }
-  if (given) {
-    if (!validUserToken(given)) {
-      throw error("setup", "That isn't a media-user-token. Paste the value of the media-user-token cookie.");
+}
+
+function commitSignIn(userToken, storefront, source, setting) {
+  const session = { id: host.crypto.md5(userToken), storefront, userToken, source };
+  markSetting(settingFingerprint(setting));
+  if (savedSession()?.id === session.id) host.storage.set(sessionKey, session);
+  else replaceSession(session);
+  return session;
+}
+
+function useGivenToken() {
+  const given = givenMediaUserToken();
+  if (settingFingerprint(given) === appliedSetting()) return;
+  if (!given) {
+    markSetting("");
+    if (savedSession()?.source === "setting") {
+      loginAttempt++;
+      replaceSession(null);
     }
-    const storefront = await verifySession(given);
-    const session = {
-      id: sessionId(given),
-      storefront,
-      userToken: given,
-      source: "setting",
-    };
-    host.storage.set(givenTokenKey, given);
-    clearSessionStorage();
-    host.storage.set(sessionKey, session);
-    forgetLibrary();
     return;
   }
 
-  host.storage.remove(givenTokenKey);
-  if (savedSession()?.source === "setting") signOut();
+  const attempt = loginAttempt;
+  if (checkingSetting?.given === given && checkingSetting.attempt === attempt) return checkingSetting.job;
+  const job = (async () => {
+    validateGiven(given);
+    const storefront = await verifySession(given);
+    if (attempt === loginAttempt && givenMediaUserToken() === given) {
+      commitSignIn(given, storefront, "setting", given);
+      return true;
+    }
+  })();
+  checkingSetting = { given, attempt, job };
+  const done = () => { if (checkingSetting?.job === job) checkingSetting = undefined; };
+  void job.then(done, done);
+  return job;
 }
 
-async function rememberProfile(session) {
+async function rememberProfile(session, generation) {
   const kept = host.storage.get(profileKey);
   if (kept?.id === session.id && Date.now() - kept.at < profileKept) return;
+  if (profileRequest?.generation === generation) return profileRequest.job;
 
-  const [social, own] = await Promise.all([
-    personalRequest(session.id, "/v1/me/social-profile").catch(() => null),
-    personalRequest(session.id, "/v1/me/account").catch(() => null),
-  ]);
-  const attributes = social?.data?.[0]?.attributes;
-  const name = attributes?.name?.trim();
-  const artwork = attributes?.artwork ?? own?.data?.[0]?.attributes?.avatarArtwork;
-  const imageUrl =
-    typeof artwork?.url === "string"
-      ? artwork.url.replace("{w}", "300").replace("{h}", "300").replace("{f}", "jpg")
-      : "";
-  if (name || imageUrl) {
-    host.storage.set(profileKey, { id: session.id, name, imageUrl, at: Date.now() });
-  }
+  const client = makeClient(session, generation);
+  const job = (async () => {
+    const [social, own] = await Promise.allSettled([
+      client.get("/v1/me/social-profile"),
+      client.get("/v1/me/account"),
+    ]);
+    if (generation !== sessionGeneration) return;
+    const attributes = social.value?.data?.[0]?.attributes;
+    const name = attributes?.name?.trim();
+    const signature = typeof attributes?.bio === "string" ? attributes.bio : undefined;
+    const imageUrl = artworkUrl(attributes?.artwork ?? own.value?.data?.[0]?.attributes?.avatarArtwork, 300);
+    if (name || imageUrl || social.status === "fulfilled" || own.status === "fulfilled") {
+      host.storage.set(profileKey, { id: session.id, name, imageUrl, signature, at: Date.now() });
+    }
+  })();
+  profileRequest = { generation, job };
+  const done = () => { if (profileRequest?.job === job) profileRequest = undefined; };
+  void job.then(done, done);
+  return job;
 }
 
 export async function account() {
+  let justVerified = false;
   try {
-    await useGivenToken();
+    justVerified = await useGivenToken();
   } catch {
     // A bad setting doesn't erase whoever was already signed in.
   }
-
   const session = savedSession();
+  const generation = sessionGeneration;
   if (!session) return null;
   try {
-    const storefront = readStorefront(await personalRequest(session.id, storefrontPath));
-    if (savedSession()?.id !== session.id) return null;
-    if (storefront !== session.storefront) {
-      const latest = currentSession(session.id);
-      host.storage.set(sessionKey, { ...latest, storefront });
+    if (!justVerified) {
+      const client = makeClient(session, generation);
+      const storefront = readStorefront(await client.get(storefrontPath));
+      if (storefront !== session.storefront) {
+        host.storage.set(sessionKey, { ...currentSession(session.id, generation), storefront });
+      }
     }
-    await rememberProfile(currentSession(session.id));
-    return savedSession()?.id === session.id ? asAccount(savedSession()) : null;
+    await rememberProfile(session, generation);
   } catch (err) {
-    if (err.code === "signIn" && savedSession()?.id === session.id) {
-      clearSessionStorage();
+    if (err.code === "signIn" && generation === sessionGeneration) {
+      // Expire the session used for this request without cancelling a sign-in.
+      replaceSession(null);
     }
-    if (err.code === "signIn") return null;
-    // Keep a previously verified account visible during transient failures.
-    return savedSession()?.id === session.id ? asAccount(session) : null;
   }
+  return generation === sessionGeneration ? asAccount(savedSession()) : null;
 }
 
 export async function signIn() {
   const attempt = ++loginAttempt;
   const given = givenMediaUserToken();
+  let userToken = given;
   if (given) {
-    if (/[\s;,]/.test(given) || !validUserToken(given)) {
-      throw error("setup", "That isn't a media-user-token. Paste the value of the media-user-token cookie.");
+    validateGiven(given);
+  } else {
+    if (typeof host.webSignIn !== "function") {
+      throw error("unsupported", "This version of YesPlayMusic can't show Apple Music's sign-in page.");
     }
-    const storefront = await verifySession(given);
+    let cookie;
+    try {
+      ({ cookie } = await host.webSignIn({
+        url: `${webOrigin}/${accountStorefront() || "us"}/browse`,
+        cookiesOf: webOrigin,
+        until: ["media-user-token"],
+        userAgent,
+      }));
+    } catch (cause) {
+      if (attempt !== loginAttempt) return null;
+      const message = String(cause?.message ?? cause ?? "");
+      if (/cancel|closed by|window.*clos/i.test(message)) {
+        throw error("signIn", "Apple Music sign-in was cancelled.");
+      }
+      throw error("setup", "Apple Music could not open the sign-in window. Check your system's web view or use a Media User Token.");
+    }
     if (attempt !== loginAttempt) return null;
-    const session = {
-      id: sessionId(given),
-      storefront,
-      userToken: given,
-      source: "setting",
-    };
-    host.storage.set(givenTokenKey, given);
-    clearSessionStorage();
-    host.storage.set(sessionKey, session);
-    host.storage.remove(profileKey);
-    forgetLibrary();
-    await rememberProfile(session);
-    return asAccount(currentSession(session.id));
+    userToken = cookieValue(cookie ?? "", "media-user-token");
+    if (!validUserToken(userToken)) throw error("signIn", "Apple Music didn't sign you in.");
   }
-
-  if (typeof host.webSignIn !== "function") {
-    throw error("unsupported", "This version of YesPlayMusic can't show Apple Music's sign-in page.");
-  }
-
-  let cookie;
+  let storefront;
   try {
-    ({ cookie } = await host.webSignIn({
-      url: `${webOrigin}/us/browse`,
-      cookiesOf: webOrigin,
-      until: ["media-user-token"],
-      userAgent,
-    }));
-  } catch (cause) {
-    if (attempt !== loginAttempt) return null;
-    const message = String(cause?.message ?? cause ?? "");
-    if (/only available on macOS/i.test(message)) {
-      throw error(
-        "unsupported",
-        "Apple Music sign-in is available on macOS. Paste a media-user-token in the plugin settings on this system.",
-      );
-    }
-    if (/cancel|clos/i.test(message)) {
-      throw codedError("signIn", host.t("Apple Music sign-in was cancelled."), cause);
-    }
-    throw codedError("signIn", `${host.t("Apple Music sign-in failed.")} ${message}`.trim(), cause);
+    storefront = await verifySession(userToken);
+  } catch (err) {
+    if (attempt !== loginAttempt || given !== givenMediaUserToken()) return null;
+    throw err;
   }
-
-  if (attempt !== loginAttempt) return null;
-  const userToken = cookieValue(cookie ?? "", "media-user-token");
-  if (!validUserToken(userToken)) {
-    throw error("signIn", "Apple Music didn't sign you in.");
-  }
-  const storefront = await verifySession(userToken);
-  if (attempt !== loginAttempt) return null;
-
-  const session = {
-    id: sessionId(userToken),
-    storefront,
-    userToken,
-    source: "web",
-  };
-  host.storage.remove(givenTokenKey);
-  clearSessionStorage();
-  host.storage.set(sessionKey, session);
-  host.storage.remove(profileKey);
-  forgetLibrary();
-  await rememberProfile(session);
-  return asAccount(currentSession(session.id));
+  if (attempt !== loginAttempt || given !== givenMediaUserToken()) return null;
+  const session = commitSignIn(userToken, storefront, given ? "setting" : "web", given);
+  const generation = sessionGeneration;
+  await rememberProfile(session, generation);
+  return attempt === loginAttempt && generation === sessionGeneration ? asAccount(savedSession()) : null;
 }
 
 export function signOut() {
   loginAttempt++;
-  clearSessionStorage();
+  markSetting(settingFingerprint(givenMediaUserToken()));
+  replaceSession(null);
 }
 
-async function requestForSession(id, url, options = {}) {
-  let session = currentSession(id);
-  const token = await developerToken(false, session.developerToken ?? "");
-  currentSession(id);
-  let result;
-  try {
-    result = await appleRequest(url, token, session.userToken, options);
-  } catch (err) {
-    if (err.status !== 401) throw err;
-
-    session = currentSession(id);
-    const refreshed = await developerToken(true, token);
-    currentSession(id);
-    result = await appleRequest(url, refreshed, session.userToken, options);
+export async function testConnection({ settings = {} } = {}) {
+  const given = givenMediaUserToken(settings.mediaUserToken ?? "");
+  if (given) {
+    validateGiven(given);
+    await verifySession(given);
+    return host.t("Apple Music account connection succeeded.");
   }
-  currentSession(id);
-  return result;
+  const session = savedSession();
+  if (session?.source === "web") {
+    await makeClient(session).get(storefrontPath);
+    return host.t("Apple Music account connection succeeded.");
+  }
+  const storefront = /^[a-z]{2}$/i.test(settings.storefront ?? "") ? settings.storefront.toLowerCase() : "us";
+  await publicCatalog(`/v1/catalog/${storefront}/charts?types=songs&limit=1`);
+  return host.t("Apple Music catalog connection succeeded. Sign in for personal features.");
 }
 
-async function personalRequest(id, path, options) {
-  return requestForSession(id, checkedApiPath(path).href, options);
+export async function profile() {
+  const session = requireSession("Sign in to browse your Apple Music library.");
+  const generation = sessionGeneration;
+  await rememberProfile(session, generation);
+  const { name, imageUrl } = asAccount(currentSession(session.id, generation));
+  const saved = host.storage.get(profileKey);
+  return {
+    name, imageUrl,
+    ...(saved?.id === session.id && saved.signature ? { signature: saved.signature } : {}),
+    facts: [{ label: host.t("Account storefront"), value: session.storefront.toUpperCase() }],
+  };
+}
+
+function requireSession(message) {
+  const session = savedSession();
+  if (!session?.userToken) throw error("signIn", message);
+  return session;
+}
+
+function makeClient(session, generation = sessionGeneration) {
+  const check = () => { currentSession(session.id, generation); };
+  const auth = { check, userToken: session.userToken };
+  const request = (method, path, body, signal) => requestApple(checkedApiPath(path).href, { ...auth, method, body, signal });
+  return {
+    id: session.id,
+    storefront: session.storefront,
+    check,
+    get: (path, { signal } = {}) => request("GET", path, undefined, signal),
+    post: (path, body) => request("POST", path, body),
+    put: (path, body) => request("PUT", path, body),
+    patch: (path, body) => request("PATCH", path, body),
+    delete: (path) => request("DELETE", path),
+  };
 }
 
 export function playbackClient() {
-  const session = savedSession();
-  if (!session?.userToken) throw error("signIn", "Sign in to play Apple Music songs.");
+  const session = requireSession("Sign in to play Apple Music songs.");
+  const generation = sessionGeneration;
+  const check = () => { currentSession(session.id, generation); };
   return {
     id: session.id,
-    check() { currentSession(session.id); },
+    check,
     request(endpoint, body) {
-      const url = playbackEndpoints.get(endpoint);
-      if (!url) throw error("failed", "Apple Music returned an invalid API link.");
-      return requestForSession(session.id, url, { body, userHeader: "X-Apple-Music-User-Token" });
+      return requestPlayback(endpoint, { method: "POST", body, userToken: session.userToken, check });
     },
+  };
+}
+
+export function listeningClient() {
+  const session = requireSession("Sign in to play Apple Music songs.");
+  const generation = sessionGeneration;
+  const check = () => {
+    currentSession(session.id, generation);
+    if (host.setting("listeningHistory") !== "true") throw error("unsupported", "Listening history sync is disabled.");
+  };
+  return {
+    storefront: session.storefront,
+    send: (event) => sendListeningEvent(event, { userToken: session.userToken, check }),
   };
 }
 
 export function personalClient() {
-  const session = savedSession();
-  if (!session) throw error("signIn", "Sign in to browse your Apple Music library.");
-  return {
-    storefront: session.storefront,
-    get(path) {
-      return personalRequest(session.id, path);
-    },
-    post(path, body) {
-      return personalRequest(session.id, path, { method: "POST", body });
-    },
-    put(path, body) {
-      return personalRequest(session.id, path, { method: "PUT", body });
-    },
-    patch(path, body) {
-      return personalRequest(session.id, path, { method: "PATCH", body });
-    },
-    delete(path, params) {
-      return personalRequest(session.id, params ? `${path}?${new URLSearchParams(params)}` : path, {
-        method: "DELETE",
-      });
-    },
-  };
+  return makeClient(requireSession("Sign in to browse your Apple Music library."));
 }
 
 export function hasSession() {
   return Boolean(savedSession()?.userToken);
 }
 
-export async function publicCatalog(path) {
-  const url = checkedApiPath(path).href;
-  let token = await developerToken();
-  try {
-    return await appleRequest(url, token, "");
-  } catch (err) {
-    if (err.status !== 401) throw err;
-    token = await developerToken(true, token);
-    return appleRequest(url, token, "");
-  }
+export function accountStorefront() {
+  return savedSession()?.storefront ?? "";
 }

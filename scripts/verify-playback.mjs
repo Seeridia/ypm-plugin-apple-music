@@ -43,6 +43,7 @@ beforeEach(() => {
   globalThis.host = {
     platform: "darwin",
     arch: "arm64",
+    dir: "/Applications/Test Plugins/apple-music-catalog",
     dataDir: "/plugin-data",
     t: (text) => text,
     setting: () => "",
@@ -73,7 +74,7 @@ test("deduplicates one song while sharing the helper between songs", async () =>
   assert.notEqual(a.url, c.url);
   assert.equal(a.type, "m4a");
   assert.equal(a.bitRate, 256000);
-  assert.equal(a.gain, -2);
+  assert.equal(a.gain, 2);
   assert.equal(processes.length, 1);
   assert.equal(requests.length, 2);
   assert.equal(requests[0].options.method, "POST");
@@ -83,7 +84,10 @@ test("deduplicates one song while sharing the helper between songs", async () =>
 });
 
 test("recovers from a synchronous spawn failure and a malformed handshake", async () => {
-  host.spawn = () => { throw new Error("starting programs is not allowed"); };
+  host.spawn = (command) => {
+    assert.equal(command, "bin/amhelper");
+    throw new Error("starting programs is not allowed");
+  };
   await assert.rejects(stream({ id: "123" }), { code: "setup", message: /settings/ });
   host.spawn = (command) => {
     const process = child(command);
@@ -95,6 +99,73 @@ test("recovers from a synchronous spawn failure and a malformed handshake", asyn
   host.spawn = child;
   await stream({ id: "123" });
   assert.equal(processes.length, 2);
+});
+
+for (const [platform, arch, helper] of [
+  ["darwin", "arm64", "bin/amhelper"],
+  ["linux", "amd64", "bin/amhelper-linux-x64"],
+]) {
+  test(`restores executable permission once for concurrent streams on ${platform}`, async () => {
+    Object.assign(host, { platform, arch });
+    const commands = [];
+    let executable = false;
+    host.spawn = (command, args) => {
+      commands.push([command, args]);
+      if (command === "/bin/chmod") {
+        executable = true;
+        return { wait: async () => 0 };
+      }
+      assert.equal(command, helper);
+      if (!executable) throw new Error(`spawn: ${command} was not found`);
+      return child(command);
+    };
+    await Promise.all([stream({ id: "123" }), stream({ id: "456" })]);
+    assert.deepEqual(commands, [
+      [helper, []],
+      ["/bin/chmod", ["u+x", `${host.dir}/${helper}`]],
+      [helper, []],
+    ]);
+    assert.equal(processes.length, 1);
+  });
+}
+
+test("retains setup errors if chmod fails or the platform is Windows", async () => {
+  const commands = [];
+  host.spawn = (command) => {
+    commands.push(command);
+    if (command === "/bin/chmod") return { wait: async () => 1, kill() {} };
+    throw new Error(`spawn: ${command} was not found`);
+  };
+  await assert.rejects(stream({ id: "123" }), { code: "setup" });
+  assert.deepEqual(commands, ["bin/amhelper", "/bin/chmod"]);
+  Object.assign(host, { platform: "windows", arch: "amd64" });
+  await assert.rejects(stream({ id: "123" }), { code: "setup" });
+  assert.deepEqual(commands, ["bin/amhelper", "/bin/chmod", "bin/amhelper.exe"]);
+});
+
+test("sign-out stops the permission repair and prevents a late helper start", async () => {
+  const started = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let helperCalls = 0;
+  let killed = false;
+  host.spawn = (command) => {
+    if (command === "/bin/chmod") {
+      started.resolve();
+      return {
+        wait: () => finished.promise,
+        kill: () => { killed = true; },
+      };
+    }
+    helperCalls++;
+    throw new Error(`spawn: ${command} was not found`);
+  };
+  const pending = assert.rejects(stream({ id: "123" }), { code: "signIn" });
+  await started.promise;
+  signOut();
+  finished.resolve(0);
+  await pending;
+  assert.equal(killed, true);
+  assert.equal(helperCalls, 1);
 });
 
 test("re-registers a song when its helper exits during preparation", async () => {
@@ -189,6 +260,7 @@ test("stops a fresh AAC lookup when the account changes while the playlist is lo
     "#EXTINF:60.0,",
   ].join("\n")));
   await rejected;
-  assert.equal(processes.length, 0);
+  assert.equal(processes.length, 1);
+  assert.equal(processes[0].killed, true);
   assert.equal(storage.has(cacheKey), false);
 });

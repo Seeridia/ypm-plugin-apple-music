@@ -33,7 +33,7 @@ try {
   execFileSync("git", ["apply", join(root, "patches/mygo-helper-only.patch")], { cwd: work });
   await build({
     stdin: {
-      contents: 'export { resolveAAC, soundCheck, uploadLink } from "./src/playback.ts";',
+      contents: 'export { resolveAAC, uploadLink } from "./src/playback.ts";',
       resolveDir: work,
       sourcefile: "mygo-playback-entry.ts",
       loader: "ts",

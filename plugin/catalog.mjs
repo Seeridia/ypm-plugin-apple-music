@@ -1,13 +1,16 @@
-import { publicCatalog } from "./account.mjs";
+import { accountStorefront, publicCatalog } from "./account.mjs";
+import { isCatalogSong, toItem, toTracks } from "./models.mjs";
+import { pageOffset, visiblePages } from "./pagination.mjs";
 
 const musicOrigin = "https://music.apple.com";
+const results = visiblePages();
 const types = new Map([
   ["tracks", "songs"], ["albums", "albums"], ["artists", "artists"], ["playlists", "playlists"],
 ]);
 
 export function catalogStorefront() {
   const value = host.setting("storefront").trim().toLowerCase();
-  return /^[a-z]{2}$/.test(value) ? value : "us";
+  return /^[a-z]{2}$/.test(value) ? value : accountStorefront() || "us";
 }
 
 export function parseCatalogId(value, kind) {
@@ -33,42 +36,73 @@ export function parseMusicLink(text) {
   const [, storefront, type, id] = route;
   if (!parseCatalogId(`${storefront}:${id}`, `${type}s`)) return null;
   const linkedSong = type === "album" ? url.searchParams.get("i") : null;
-  if (linkedSong !== null && !/^\d+$/.test(linkedSong)) return null;
+  if (linkedSong !== null && !isCatalogSong(linkedSong)) return null;
   return { storefront, type: linkedSong ? "song" : type, id: linkedSong ?? id, url: url.href };
 }
 
-export async function findCatalog(term, kind, offset) {
-  const storefront = catalogStorefront();
+export async function search({ query = "", kind = "tracks", offset = 0 } = {}) {
+  const term = query.trim();
   const type = types.get(kind);
-  if (!type || !term) return { items: [], more: false, storefront };
+  const empty = type ? { [kind]: [], more: false } : { more: false };
+  if (!type || !term) return empty;
+
+  offset = pageOffset(offset);
+  const storefront = catalogStorefront();
   const link = parseMusicLink(term);
+  const map = (region, size) => (items) => type === "songs" ? toTracks(items, region, size)
+    : items.filter((item) => item?.type === type).map((item) => toItem(item, region, size));
+
   if (!link) {
-    const params = new URLSearchParams({ term, types: type, limit: "25", offset: String(offset) });
-    const result = await publicCatalog(`/v1/catalog/${storefront}/search?${params}`);
-    const page = result?.results?.[type];
-    return { items: page?.data ?? [], more: Boolean(page?.next), storefront };
+    const params = new URLSearchParams({ term, types: type, limit: "25" });
+    if (type === "songs" || type === "albums") params.set(`include[${type}]`, type === "songs" ? "artists,albums" : "artists");
+    const { items, more } = await results.read({
+      offset,
+      get: publicCatalog,
+      first: `/v1/catalog/${storefront}/search?${params}`,
+      select: (body) => body?.results?.[type],
+      map: map(storefront),
+    });
+    return { [kind]: items, more };
   }
 
   const albumTracks = link.type === "album" && kind === "tracks";
-  if (offset || (!albumTracks && `${link.type}s` !== type)) return { items: [], more: false, storefront };
-  const resource = albumTracks ? `albums/${link.id}/tracks?limit=100` : `${type}/${link.id}`;
+  if (!albumTracks && (offset || `${link.type}s` !== type)) return empty;
+  const resource = albumTracks ? `albums/${link.id}/tracks?limit=100&include=artists,albums`
+    : `${type}/${link.id}${type === "songs" ? "?include=artists,albums" : ""}`;
   for (const region of new Set([link.storefront, storefront])) {
-    let result;
     try {
-      result = await publicCatalog(`/v1/catalog/${region}/${resource}`);
+      const { items, more } = await results.read({
+        offset,
+        get: publicCatalog,
+        first: `/v1/catalog/${region}/${resource}`,
+        map: map(region, 1600),
+      });
+      if (items.length) return { [kind]: items, more };
     } catch (err) {
       if (err.code !== "unavailable") throw err;
-      continue;
     }
-    const items = [...(result?.data ?? [])];
-    if (!items.length) continue;
-    for (let page = 0; albumTracks && result?.next && page < 10; page++) {
-      result = await publicCatalog(result.next);
-      items.push(...(result?.data ?? []));
-    }
-    return { items, more: false, storefront: region };
   }
-  return { items: [], more: false, storefront };
+  return empty;
+}
+
+export async function similar({ id } = {}) {
+  if (!isCatalogSong(id)) return [];
+  const storefront = accountStorefront() || catalogStorefront();
+  const path = `/v1/catalog/${storefront}`;
+  try {
+    const song = await publicCatalog(`${path}/songs/${id}?include=artists`);
+    const artist = song?.data?.[0]?.relationships?.artists?.data?.find((item) => item.type === "artists");
+    if (!artist || !isCatalogSong(artist.id)) return [];
+    const data = await publicCatalog(`${path}/artists/${artist.id}?views=top-songs,similar-artists`);
+    const views = data?.data?.[0]?.views;
+    const related = (views?.["similar-artists"]?.data ?? []).filter(({ id }) => isCatalogSong(id)).slice(0, 2);
+    const sets = await Promise.allSettled(related.map(({ id }) => publicCatalog(`${path}/artists/${id}/view/top-songs?limit=5`)));
+    const songs = toTracks([...(views?.["top-songs"]?.data ?? []), ...sets.flatMap((set) => set.value?.data ?? [])], storefront);
+    return [...new Map(songs.filter((song) => !song.unavailable && song.id !== id).map((song) => [song.id, song])).values()].slice(0, 20);
+  } catch (err) {
+    if (err.code === "unavailable") return [];
+    throw err;
+  }
 }
 
 export async function suggest({ query = "" }) {

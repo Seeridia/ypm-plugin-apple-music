@@ -1,21 +1,30 @@
 {
   "id": "apple-music-catalog",
   "name": "Apple Music Catalog",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "icon": "icon.png",
+  "repository": "https://github.com/Seeridia/ypm-plugin-apple-music",
   "minAppVersion": "3.0.0",
   "description": "Explore Apple Music, play songs and radio, and browse your library.",
   "main": "index.mjs",
   "playback": "stream",
+  "searchKinds": ["tracks", "albums", "artists", "playlists"],
   "navigation": [
     { "builtin": "home" },
+    { "title": "Favorite Songs", "page": "favorites" },
     { "title": "Charts", "page": "charts" }
   ],
   "permissions": {
     "network": ["music.apple.com", "amp-api.music.apple.com", "play.music.apple.com", "play.itunes.apple.com", "*.itunes.apple.com", "*.mzstatic.com"],
-    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64"]
+    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64", "/bin/chmod"]
   },
   "settings": [
+    {
+      "key": "listeningHistory",
+      "label": "Sync listening history",
+      "type": "boolean",
+      "help": "Send qualified listens from this Apple Music source to Apple. Available in YesPlayMusic 3.1 and later."
+    },
     {
       "key": "mediaUserToken",
       "label": "Media User Token",
@@ -26,15 +35,22 @@
     {
       "key": "storefront",
       "label": "Search storefront",
-      "help": "Apple's public search results vary by storefront. Pasted links use their own storefront first.",
+      "help": "Use your account’s storefront by default. Pasted links use their own storefront first.",
       "type": "select",
       "options": [
+        { "value": "auto", "label": "Follow Apple Music account" },
         { "value": "US", "label": "United States" },
         { "value": "CN", "label": "China mainland" },
         { "value": "TW", "label": "Taiwan" },
         { "value": "HK", "label": "Hong Kong" },
         { "value": "JP", "label": "Japan" },
-        { "value": "GB", "label": "United Kingdom" }
+        { "value": "GB", "label": "United Kingdom" },
+        { "value": "CA", "label": "Canada" },
+        { "value": "AU", "label": "Australia" },
+        { "value": "SG", "label": "Singapore" },
+        { "value": "KR", "label": "South Korea" },
+        { "value": "DE", "label": "Germany" },
+        { "value": "FR", "label": "France" }
       ]
     }
   ]

@@ -507,17 +507,6 @@ function widevineChallenge(kid) {
   };
 }
 
-// src/soundcheck.ts
-var TARGET_LKFS = -16;
-var PREAMP = 4;
-function soundCheck(l) {
-  if (!l?.lkfs) return {};
-  const lift = TARGET_LKFS - l.lkfs;
-  const gain = Math.round((lift - PREAMP) * 100) / 100 || -0.01;
-  if (lift <= 0 || !l.peak) return { gain };
-  return { gain, peak: Math.min(l.peak, 1) };
-}
-
 // src/playback.ts
 var signInAgain = () => fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
 async function webPlayback(id, request) {
@@ -624,6 +613,5 @@ async function resolveAAC(id, request, checkAccount, previous) {
 }
 export {
   resolveAAC,
-  soundCheck,
   uploadLink
 };

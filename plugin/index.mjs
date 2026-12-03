@@ -1,28 +1,30 @@
-import { findCatalog, parseMusicLink } from "./catalog.mjs";
+import { parseMusicLink } from "./catalog.mjs";
 import { error, hasSession } from "./account.mjs";
-import { personalStation } from "./browse.mjs";
-import { toItem, toTracks } from "./library.mjs";
+import { personalStation, songStation } from "./browse.mjs";
+import { isCatalogSong } from "./models.mjs";
 
-export { account, signIn, signOut } from "./account.mjs";
-export { addToPlaylist, album, artist, createPlaylist, library, playlist, playlists } from "./library.mjs";
-export { suggest } from "./catalog.mjs";
-export { browse, home, recent, station } from "./browse.mjs";
+export { account, profile, signIn, signOut, testConnection } from "./account.mjs";
+export { album, artist, library, playlist, playlists } from "./library.mjs";
+export { addToPlaylist, createPlaylist, deletePlaylist, movePlaylistTrack, removeFromPlaylist, renamePlaylist } from "./playlists.mjs";
+export { search, similar, suggest } from "./catalog.mjs";
+export { browse, home, hotSearches, recent, station } from "./browse.mjs";
 export { liked, isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
 export { lyrics } from "./lyrics.mjs";
+export { scrobble } from "./activity.mjs";
 export { stream } from "./playback.mjs";
 
 const openAction = "open-apple-music";
 const stationAction = "play-personal-station";
-
-export async function search({ query = "", kind = "tracks", offset = 0 }) {
-  const { items, more, storefront } = await findCatalog(query.trim(), kind, offset);
-  const results = kind === "tracks" ? toTracks(items, storefront) : items.map((item) => toItem(item, storefront));
-  return { [kind]: results, more };
-}
+const songStationAction = "play-song-station";
 
 export function trackMenu({ track }) {
   const items = [];
-  if (hasSession()) items.push({ id: stationAction, title: host.t("Play Your Station") });
+  if (hasSession()) {
+    items.push({ id: stationAction, title: host.t("Play Your Station") });
+    if (isCatalogSong(track.id) && !track.unavailable) {
+      items.push({ id: songStationAction, title: host.t("Play Song Station") });
+    }
+  }
   const link = parseMusicLink(track.url);
   if (link?.type === "song" && link.id === track.id) {
     items.push({ id: openAction, title: host.t("Open in Apple Music") });
@@ -31,10 +33,10 @@ export function trackMenu({ track }) {
 }
 
 export async function menuAction({ id, track }) {
-  if (id === stationAction) {
+  if (id === stationAction || (id === songStationAction && isCatalogSong(track.id))) {
     if (!hasSession()) throw error("signIn", "Sign in to play Apple Music songs.");
-    const station = await personalStation();
-    if (!station) throw error("unavailable", "Your Apple Music station is unavailable.");
+    const station = id === songStationAction ? await songStation(track.id) : await personalStation();
+    if (!station) throw error("unavailable", "This Apple Music station is unavailable.");
     return { station: { id: station.id } };
   }
   const link = parseMusicLink(track.url);

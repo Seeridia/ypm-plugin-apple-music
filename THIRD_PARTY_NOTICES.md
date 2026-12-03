@@ -10,7 +10,7 @@
 
 重建时，检出上述完整提交并保持上游已跟踪文件无修改，在上游目录运行 `npm ci`，安装 Go **1.27.3**，再在本仓库运行 `node scripts/build-mygo-playback.mjs /path/to/mygo-music-apple-music`。可用环境变量 `GO_BINARY` 指定 Go 可执行文件路径。构建脚本在系统临时目录的源码副本应用补丁，校验固定提交与工具链，然后以 `CGO_ENABLED=0`、`-trimpath`、`-ldflags=-s -w -buildid=` 构建 `windows/amd64`、`darwin/arm64` 和 `linux/amd64`。全部目标均成功后才更新仓库中的产物。构建期间只修改临时源码副本。运行插件不需要安装 Go。
 
-本插件的目录搜索、收藏、推荐、电台和歌词也参考了同一版本的 MyGo Apple Music 实现。
+本插件的目录搜索、收藏、推荐、电台和歌词也参考了同一版本的 MyGo Apple Music 实现。 听歌回传的请求字段参考同一版本的 `src/activity.ts`。歌单编辑参考 [MyGo Apple Music 106aa86 的实现](https://github.com/LYJW131/mygo-music-apple-music/blob/106aa86/src/library.ts)。
 
 ## 播放助手的依赖许可
 

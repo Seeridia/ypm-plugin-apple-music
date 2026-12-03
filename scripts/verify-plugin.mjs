@@ -1,0 +1,313 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, test } from "node:test";
+import * as plugin from "../plugin/index.mjs";
+
+const publicToken = `x.${Buffer.from(JSON.stringify({ exp: Math.ceil(Date.now() / 1000) + 3600 })).toString("base64url")}.x`;
+const oldSession = { id: "current", userToken: "existing-session", storefront: "cn", source: "web" };
+const liveFetch = globalThis.fetch;
+const song = (id, extra = {}) => ({ id, type: "songs", attributes: { name: `Song ${id}`, playParams: { id }, ...extra } });
+const librarySong = (id, catalogId) => ({ id, type: "library-songs", attributes: { name: id, playParams: { catalogId } } });
+const libraryPlaylist = (id, attributes) => ({ id, type: "library-playlists", attributes });
+const json = (data, status = 200) => Response.json(data, { status });
+const noContent = () => new Response(null, { status: 204 });
+let settings, store, invalidations;
+
+function mockFetch(respond) {
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    const request = {
+      url: new URL(url),
+      method: init.method,
+      body: init.body && JSON.parse(init.body),
+      token: init.headers?.["media-user-token"],
+    };
+    requests.push(request);
+    return respond(request);
+  };
+  return requests;
+}
+
+beforeEach(() => {
+  settings = {};
+  store = new Map([["appleMusicDeveloperToken", publicToken]]);
+  invalidations = [];
+  globalThis.host = {
+    t: (value) => value, setting: (key) => settings[key] ?? "", language: () => "zh-CN",
+    crypto: { md5: (value) => createHash("md5").update(value).digest("hex") },
+    cache: { invalidate(paths) { invalidations.push(paths); } },
+    storage: {
+      get: (key) => store.get(key),
+      set: (key, value) => store.set(key, value),
+      remove: (key) => store.delete(key),
+    },
+  };
+});
+
+afterEach(() => {
+  plugin.signOut();
+  globalThis.fetch = liveFetch;
+});
+
+test("sign-out cannot be undone by a late settings-token verification", async () => {
+  const started = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  settings.mediaUserToken = "dummy-" + "pending";
+  const requests = mockFetch(() => {
+    started.resolve();
+    return answer.promise;
+  });
+  const a = plugin.account();
+  const b = plugin.account();
+  await started.promise;
+  plugin.signOut();
+  answer.resolve(json({ data: [{ id: "us" }] }));
+  assert.deepEqual(await Promise.all([a, b]), [null, null]);
+  assert.equal(await plugin.account(), null);
+  assert.equal(requests.length, 1);
+  assert.equal(store.has("appleMusicAccount"), false);
+  assert.match(store.get("appleMusicGivenToken"), /^md5:[a-f0-9]{32}$/);
+});
+
+test("switching an unsaved token discards the old check; Test Connection uses the draft without signing in", async () => {
+  const started = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  settings.mediaUserToken = "old-token";
+  const requests = mockFetch(({ token, url }) => {
+    if (token === "old-token") {
+      started.resolve();
+      return answer.promise;
+    }
+    if (url.pathname.endsWith("/storefront")) return json({ data: [{ id: "jp" }] });
+    return json({ data: [] });
+  });
+  const a = plugin.account();
+  await started.promise;
+  settings.mediaUserToken = "new-token";
+  answer.resolve(json({ data: [{ id: "us" }] }));
+  assert.equal(await a, null);
+  assert.match(await plugin.testConnection({ settings: { mediaUserToken: "draft-token" } }), /account connection/);
+  assert.equal(requests.at(-1).token, "draft-token");
+  assert.equal(store.has("appleMusicAccount"), false);
+  assert.match((await plugin.account()).name, /JP/);
+  assert.equal(store.get("appleMusicAccount").userToken, "new-token");
+  assert.match(store.get("appleMusicGivenToken"), /^md5:/);
+});
+
+test("expiry of the old session cannot cancel a new web sign-in", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const oldCheck = Promise.withResolvers();
+  const oldReply = Promise.withResolvers();
+  const newCheck = Promise.withResolvers();
+  const newReply = Promise.withResolvers();
+  host.webSignIn = async () => ({ cookie: "media-user-token=fixture-new" });
+
+  mockFetch(({ token, url }) => {
+    if (!url.pathname.endsWith("/storefront")) return json({ data: [] });
+    if (token === oldSession.userToken) {
+      oldCheck.resolve();
+      return oldReply.promise;
+    }
+    assert.equal(token, "fixture-new");
+    newCheck.resolve();
+    return newReply.promise;
+  });
+  const stale = plugin.account();
+  await oldCheck.promise;
+  const login = plugin.signIn();
+  await newCheck.promise;
+  oldReply.resolve(json({}, 403));
+  assert.equal(await stale, null);
+  newReply.resolve(json({ data: [{ id: "us" }] }));
+  assert.match((await login)?.name ?? "", /US/);
+  assert.equal(store.get("appleMusicAccount")?.userToken, "fixture-new");
+});
+
+test("web login and the profile use the established session", async () => {
+  host.webSignIn = async (options) => {
+    assert.deepEqual(options.until, ["media-user-token"]);
+    return { cookie: "media-user-token=web-token; ignored=1" };
+  };
+  mockFetch(({ url }) => url.pathname.endsWith("/storefront") ? json({ data: [{ id: "us" }] })
+    : json({ data: [{ attributes: { name: "Listener" } }] }));
+  assert.equal((await plugin.signIn()).name, "Listener");
+  assert.deepEqual(await plugin.profile(), {
+    name: "Listener", imageUrl: undefined, facts: [{ label: "Account storefront", value: "US" }],
+  });
+});
+
+test("library follows Apple's cursor after filtering and uses real album and artist IDs", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const requests = mockFetch(({ url }) => {
+    if (url.searchParams.has("offset")) {
+      assert.equal(url.searchParams.get("offset"), "2");
+      return json({ data: [librarySong("i.b", "102")] });
+    }
+    const first = librarySong("i.a", "101");
+    first.relationships = {
+      albums: { data: [{ type: "library-albums", id: "l.album", attributes: { name: "Album" } }] },
+      artists: { data: [
+        { type: "artists", id: "99", attributes: { name: "One" } },
+        { type: "artists", id: "98", attributes: { name: "Two" } },
+      ] },
+    };
+    return json({ data: [first, { type: "library-music-videos", id: "video" }], next: "/v1/me/library/songs?offset=2" });
+  });
+  const a = await plugin.library({ kind: "tracks" });
+  assert.equal(a.tracks[0].album.id, "l.album");
+  assert.deepEqual(a.tracks[0].artists.map(({ id }) => id), ["cn:99", "cn:98"]);
+  const b = await plugin.library({ kind: "tracks", offset: a.tracks.length });
+  assert.equal(b.tracks[0].id, "102");
+  assert.equal(b.more, false);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url.searchParams.get("include"), "artists,albums");
+});
+
+test("album uses inline tracks and a single continuation with the larger detail cover", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const artwork = { url: "https://is1.mzstatic.com/image/{w}x{h}.{f}", width: 3000, height: 3000 };
+  const requests = mockFetch(({ url }) => url.pathname.includes("/tracks")
+    ? json({ data: [song("12")] })
+    : json({ data: [{
+      id: "7", type: "albums", attributes: { name: "Example", artwork, copyright: "Copyright", isSingle: true },
+      relationships: {
+        library: { data: [{ id: "l.saved" }] },
+        tracks: { data: [song("11")], next: "/v1/catalog/cn/albums/7/tracks?offset=1" },
+      },
+    }] }));
+  const result = await plugin.album({ id: "cn:7" });
+  assert.equal(result.album.saved, true);
+  assert.equal(result.album.copyright, "Copyright");
+  assert.equal(result.album.kind, "single");
+  assert.deepEqual(result.tracks.map((track) => track.id), ["11", "12"]);
+  assert.match(result.tracks[0].album.imageUrl, /1600x1600/);
+  assert.equal(requests.length, 2);
+});
+
+test("artist fallback never chooses a different name; artist page includes similar artists", async () => {
+  mockFetch(({ url }) => {
+    if (url.pathname.endsWith("/songs/12/artists")) {
+      return json({ data: [{ type: "artists", id: "55", attributes: { name: "Different" } }] });
+    }
+    if (url.pathname.endsWith("/search")) return json({ results: { artists: { data: [] } } });
+    assert.ok(url.searchParams.get("views").includes("similar-artists"));
+    return json({ data: [{
+      type: "artists", id: "55", attributes: { name: "Different" },
+      views: { "similar-artists": { data: [{ type: "artists", id: "56", attributes: { name: "Related" } }] } },
+    }] });
+  });
+  await assert.rejects(plugin.artist({ id: "us:song-artist:12:Correct" }), { code: "unavailable" });
+  assert.equal((await plugin.artist({ id: "us:55" })).related[0].id, "us:56");
+});
+
+test("favorites disambiguates fixed playlists and reuses the lookup", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const fixed = { canDelete: false, hasCatalog: false };
+  const requests = mockFetch(({ url }) => {
+    if (url.pathname.endsWith("/playlists")) {
+      return json({ data: [
+        libraryPlaylist("p.other", { ...fixed, name: "Some other fixed playlist" }),
+        libraryPlaylist("p.favorites", { ...fixed, name: "Favorite Songs" }),
+      ] });
+    }
+    assert.match(url.pathname, /p\.favorites\/tracks$/);
+    return json({ data: [librarySong("i.a", "11")] });
+  });
+  assert.equal((await plugin.liked()).tracks[0].id, "11");
+  await plugin.liked();
+  assert.equal(requests.filter(({ url }) => url.pathname.endsWith("/playlists")).length, 1);
+});
+
+test("playlist edits are serialized, preserve non-song positions, and guard fixed playlists", async () => {
+  store.set("appleMusicAccount", oldSession);
+  let order = [librarySong("i.a", "11"), { type: "library-music-videos", id: "video" }, librarySong("i.b", "12")];
+  const requests = mockFetch(({ url, method, body }) => {
+    if (url.pathname.endsWith("/p.fixed")) {
+      return json({ data: [libraryPlaylist("p.fixed", { canEdit: true, canDelete: false, hasCatalog: false })] });
+    }
+    if (url.pathname.endsWith("/p.own")) return method === "GET"
+      ? json({ data: [libraryPlaylist("p.own", { canEdit: true, canDelete: true })] }) : noContent();
+    if (method === "GET") return json({ data: order });
+    if (method === "PUT") {
+      assert.deepEqual(body.data.map(({ id }) => id), ["i.b", "video", "i.a"]);
+      order = body.data.map(({ id }) => order.find((item) => item.id === id));
+    }
+    if (method === "DELETE") assert.equal(url.searchParams.get("ids[library-songs]"), "i.a");
+    return noContent();
+  });
+  await assert.rejects(plugin.deletePlaylist({ id: "p.fixed" }), { code: "unsupported" });
+  await Promise.all([
+    plugin.movePlaylistTrack({ id: "p.own", from: 0, to: 1 }),
+    plugin.removeFromPlaylist({ id: "p.own", trackIds: ["11"] }),
+  ]);
+  assert.ok(requests.findIndex(({ method }) => method === "PUT") < requests.findIndex(({ method }) => method === "DELETE"));
+  assert.equal(invalidations.flat().filter((path) => path === "playlist/p.own").length, 2);
+});
+
+test("song radio uses the account storefront and charts use the selected genre", async () => {
+  store.set("appleMusicAccount", oldSession);
+  mockFetch(({ url }) => {
+    if (url.pathname.endsWith("/station")) {
+      assert.equal(url.pathname, "/v1/catalog/cn/songs/12/station");
+      return json({ data: [{ type: "stations", id: "ra.1", attributes: { name: "Radio", isLive: false } }] });
+    }
+    assert.equal(url.searchParams.get("genre"), "5");
+    return json({ results: { songs: [{ data: [song("12")], next: "/v1/catalog/cn/charts?offset=24" }] } });
+  });
+  const track = { id: "12", url: "https://music.apple.com/cn/song/12" };
+  assert.ok(plugin.trackMenu({ track }).some((item) => item.id === "play-song-station"));
+  assert.deepEqual(await plugin.menuAction({ id: "play-song-station", track }), { station: { id: "ra.1" } });
+  const chart = await plugin.browse({ page: "charts/5" });
+  assert.equal(chart.sections[0].morePage, "charts/5/songs");
+});
+
+test("a fixed playlist without a favorites identity is never substituted", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const requests = mockFetch(() => json({ data: [
+    libraryPlaylist("p.other", { canDelete: false, hasCatalog: false, name: "Some other fixed playlist" }),
+  ] }));
+  assert.deepEqual(await plugin.liked(), { tracks: [], more: false });
+  assert.equal(requests.length, 1);
+});
+
+test("listening history is opt-in and only reports qualified listens from this source", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const song = { id: "12", source: "apple-music-catalog", duration: 200000 };
+  const heard = { track: song, startedAt: "2026-11-01T00:00:00.000Z", played: 100000 };
+  const requests = mockFetch(() => noContent());
+  await plugin.scrobble(heard);
+  settings.listeningHistory = "true";
+  await plugin.scrobble({ ...heard, track: { ...song, source: "local" } });
+  await plugin.scrobble({ ...heard, played: 99999 });
+  assert.equal(requests.length, 0);
+  await plugin.scrobble(heard);
+  assert.deepEqual(requests.map(({ body }) => body.data[0]["event-type"]), [1, 0]);
+  assert.ok(requests.every(({ url }) => url.origin === "https://universal-activity-service.itunes.apple.com"));
+  assert.equal(requests[1].body.data[0]["end-position-in-milliseconds"], 100000);
+});
+
+test("parallel catalog requests share token refresh and skip an unavailable web asset", async () => {
+  const base64Json = (data) => Buffer.from(JSON.stringify(data)).toString("base64url");
+  const nextToken = `${base64Json({ alg: "ES256", kid: "fixture" })}.${base64Json({ exp: Math.ceil(Date.now() / 1000) + 3600 })}.signature`;
+  const requests = [];
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(input);
+    requests.push(url.pathname);
+    if (url.pathname === "/us/browse") {
+      return new Response('<script src="/assets/index-missing.js"></script><script src="/assets/index-current.js"></script>');
+    }
+    if (url.pathname === "/assets/index-missing.js") return new Response(null, { status: 404 });
+    if (url.pathname === "/assets/index-current.js") return new Response(nextToken);
+    if (options.headers.Authorization !== `Bearer ${nextToken}`) return json({}, 401);
+    return json({ results: { songs: { data: [song("12")] } } });
+  };
+
+  const result = await Promise.all([
+    plugin.search({ query: "one" }),
+    plugin.search({ query: "two" }),
+  ]);
+  assert.ok(result.every((page) => page.tracks[0]?.id === "12"));
+  assert.equal(requests.filter((path) => path === "/us/browse").length, 1);
+  assert.equal(requests.filter((path) => path === "/assets/index-current.js").length, 1);
+  assert.equal(store.get("appleMusicDeveloperToken"), nextToken);
+});

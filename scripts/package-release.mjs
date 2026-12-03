@@ -15,7 +15,7 @@ if (manifest.main !== "index.mjs" || manifest.icon !== "icon.png") {
 
 const helpers = ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64"];
 const files = [
-  "plugin.json", "index.mjs", "account.mjs", "browse.mjs", "catalog.mjs",
+  "plugin.json", "index.mjs", "account.mjs", "apple-api.mjs", "activity.mjs", "models.mjs", "pagination.mjs", "playlists.mjs", "browse.mjs", "catalog.mjs",
   "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs", "playback.mjs",
   "icon.png", "locales/zh-CN.json", ...helpers,
 ];
@@ -36,8 +36,8 @@ if (linuxHelper.length < 20 || linuxHelper.readUInt32BE(0) !== 0x7f454c46 ||
     linuxHelper[4] !== 2 || linuxHelper[5] !== 1 || linuxHelper.readUInt16LE(18) !== 0x3e) {
   throw new Error("Expected a Linux x64 amhelper");
 }
-if (JSON.stringify(manifest.permissions.process) !== JSON.stringify(helpers)) {
-  throw new Error("Expected only the bundled playback helpers in process permissions");
+if (JSON.stringify(manifest.permissions.process) !== JSON.stringify([...helpers, "/bin/chmod"])) {
+  throw new Error("Expected the bundled helpers and /bin/chmod in process permissions");
 }
 await mkdir(dist, { recursive: true });
 const work = await mkdtemp(join(dist, ".package-"));

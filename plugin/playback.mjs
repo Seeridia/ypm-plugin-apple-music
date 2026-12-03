@@ -1,5 +1,7 @@
-import { error, playbackClient, setPlaybackResetter } from "./account.mjs";
-import { resolveAAC, soundCheck, uploadLink } from "./mygo-playback.mjs";
+import { error, playbackClient, onSessionReset } from "./account.mjs";
+import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
+
+import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
 const cacheKey = "appleMusicPlaybackCache";
 const legacyKeys = ["mediaUserToken", "resolved", "devToken", "quality", "lossless", "wrapperAccount", "storefront"];
@@ -13,12 +15,13 @@ function clearLegacyStorage() {
 export function resetPlayback() {
   const previous = playback;
   playback = undefined;
+  if (previous?.persistTimer !== undefined) clearTimeout(previous.persistTimer);
   previous?.helper?.process?.kill();
   host.storage.remove(cacheKey);
   clearLegacyStorage();
 }
 
-setPlaybackResetter(resetPlayback);
+onSessionReset(resetPlayback);
 
 function helperProgram() {
   const x64 = host.arch === "amd64" || host.arch === "x64";
@@ -36,7 +39,25 @@ function checkAccount(state) {
 async function startHelper(state, attempt, command) {
   let timer;
   try {
-    const child = host.spawn(command, []);
+    let child;
+    try {
+      child = host.spawn(command, []);
+    } catch (cause) {
+      // The host reports non-executable files the same way as missing files.
+      if (command === "bin/amhelper.exe" || !host.dir?.startsWith("/") ||
+          cause?.message !== `spawn: ${command} was not found`) {
+        throw cause;
+      }
+      const repair = host.spawn("/bin/chmod", ["u+x", `${host.dir}/${command}`]);
+      attempt.process = repair;
+      const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 3000); });
+      const exitCode = await Promise.race([repair.wait(), timeout]);
+      clearTimeout(timer);
+      checkAccount(state);
+      if (exitCode !== 0) throw new Error("Could not restore playback helper permission");
+      attempt.process = undefined;
+      child = host.spawn(command, []);
+    }
     attempt.process = child;
     const onExit = () => {
       if (state.helper === attempt) state.helper = undefined;
@@ -69,15 +90,20 @@ async function startHelper(state, attempt, command) {
   }
 }
 
+function helperAttempt(state, command) {
+  checkAccount(state);
+  if (!state.helper) {
+    const helper = {};
+    state.helper = helper;
+    helper.ready = startHelper(state, helper, command);
+    return helper;
+  }
+  return state.helper;
+}
+
 async function register(state, command, path, payload) {
   for (let attempt = 0; ; attempt++) {
-    checkAccount(state);
-    let helper = state.helper;
-    if (!helper) {
-      helper = {};
-      state.helper = helper;
-      helper.ready = startHelper(state, helper, command);
-    }
+    const helper = helperAttempt(state, command);
     const base = await helper.ready;
     checkAccount(state);
     try {
@@ -85,7 +111,7 @@ async function register(state, command, path, payload) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(path.startsWith("upload/") ? 35000 : 15000),
       });
       const body = (await response.json().catch(() => null)) ?? {};
       checkAccount(state);
@@ -110,19 +136,42 @@ function remember(state, id, song) {
   songs.delete(id);
   songs.set(id, song);
   if (songs.size > cacheLimit) songs.delete(songs.keys().next().value);
-  try {
-    host.storage.set(cacheKey, { accountId: state.account.id, songs: [...songs] });
-  } catch {
-    // Keep the in-memory cache if the host cannot persist it.
-  }
+  schedulePersistence(state);
+}
+
+function schedulePersistence(state) {
+  if (state.persistTimer !== undefined) return;
+  state.persistTimer = setTimeout(() => {
+    state.persistTimer = undefined;
+    if (playback !== state) return;
+    try {
+      state.account.check();
+      host.storage.set(cacheKey, { accountId: state.account.id, songs: [...state.songs] });
+    } catch {
+      // Keep the in-memory cache if the host cannot persist it.
+    }
+  }, 1000);
+}
+
+function streamGain(loudness) {
+  const lkfs = loudness?.lkfs;
+  if (!Number.isFinite(lkfs) || lkfs === 0) return {};
+  // YesPlayMusic uses the fallback gain directly. Target Apple Sound Check's -16 LKFS.
+  const gain = Math.round((-16 - lkfs) * 100) / 100;
+  if (!gain) return {};
+  const peak = loudness?.peak;
+  return gain > 0 && Number.isFinite(peak) && peak > 0 ? { gain, peak } : { gain };
 }
 
 async function play(state, command, id) {
   const result = { type: "m4a", quality: "high", bitRate: 256000 };
-  if (/^i\.[\w-]+$/.test(id)) {
-    const link = await uploadLink(id, state.account.request);
+  if (isLibrarySong(id)) {
+    const [link] = await Promise.all([
+      uploadLink(id, state.account.request),
+      helperAttempt(state, command).ready,
+    ]);
     const { url, body } = await register(state, command, `upload/${id}`, { url: link });
-    return { ...result, url, size: body.size };
+    return { url, type: result.type, ...(Number.isSafeInteger(body.size) && body.size > 0 ? { size: body.size } : {}) };
   }
 
   const path = `aac/${id}`;
@@ -130,21 +179,25 @@ async function play(state, command, id) {
   if (song) {
     try {
       const { url, body } = await register(state, command, path, song);
-      return { ...result, url, ...soundCheck(body.loudness) };
+      return { ...result, url, ...streamGain(body.loudness) };
     } catch (cause) {
       if (!cause?.stale) throw cause;
       state.songs.delete(id);
+      schedulePersistence(state);
     }
   }
-  song = await resolveAAC(id, state.account.request, () => checkAccount(state));
+  [song] = await Promise.all([
+    resolveAAC(id, state.account.request, () => checkAccount(state)),
+    helperAttempt(state, command).ready,
+  ]);
   const { url, body } = await register(state, command, path, song);
   checkAccount(state);
   remember(state, id, song);
-  return { ...result, url, ...soundCheck(body.loudness) };
+  return { ...result, url, ...streamGain(body.loudness) };
 }
 
 export async function stream({ id }) {
-  if (typeof id !== "string" || !/^(?:\d+|i\.[\w-]+)$/.test(id)) {
+  if (!isCatalogSong(id) && !isLibrarySong(id)) {
     throw error("unavailable", "Apple Music won't play this song");
   }
   const account = playbackClient();

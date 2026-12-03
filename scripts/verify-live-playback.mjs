@@ -17,6 +17,7 @@ const storage = new Map(Object.entries(saved));
 const temp = await mkdtemp(join(tmpdir(), "ypm-apple-playback-"));
 const children = new Set();
 let helpersStarted = 0;
+let playbackWrites = 0;
 
 function runProgram(command, args) {
   assert.match(command, /^bin\/amhelper(?:\.exe|-linux-x64)?$/, "Playback must use the bundled helper");
@@ -62,7 +63,10 @@ globalThis.host = {
   setting: (key) => key === "storefront" ? (saved.appleMusicAccount?.storefront ?? "US").toUpperCase() : "",
   storage: {
     get: (key) => storage.get(key),
-    set: (key, value) => storage.set(key, value),
+    set(key, value) {
+      if (key === "appleMusicPlaybackCache") playbackWrites++;
+      storage.set(key, value);
+    },
     remove: (key) => storage.delete(key),
   },
   crypto: { md5: (value) => createHash("md5").update(value).digest("hex") },
@@ -114,6 +118,8 @@ try {
   await reader.cancel().catch(() => {});
   const survivedCancel = await readResponse(survivor);
   const afterCancel = await readAudio(audio.url);
+  if (playbackWrites === 0) await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.equal(playbackWrites, 1, "Concurrent streams write one shared cache update");
   console.log(`PASS: four concurrent stream calls; sequential, parallel and cancelled-reader recovery; ${song.name}, m4a, ${[first, second, ...parallel, survivedCancel, afterCancel].join("/")} bytes`);
   const oldChildren = [...children];
   const oldStopped = oldChildren.map((child) => new Promise((accept) => child.once("close", accept)));
