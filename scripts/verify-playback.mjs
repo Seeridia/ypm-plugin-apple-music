@@ -185,15 +185,66 @@ test("re-registers a song when its helper exits during preparation", async () =>
 test("asks Apple again when the helper reports a stale cached media URL", async () => {
   const urls = [];
   globalThis.fetch = async (url, options) => {
-    urls.push(new URL(url).hostname);
+    const { hostname } = new URL(url);
+    urls.push(hostname);
     if (urls.length === 1) return Response.json({ code: "media" }, { status: 502 });
+    if (hostname === "amp-api.music.apple.com") return Response.json({ data: [] });
     assert.equal(options.headers.Authorization, `Bearer ${developerToken}`);
     assert.equal(options.headers["X-Apple-Music-User-Token"], account.userToken);
     assert.equal(JSON.parse(options.body).salableAdamId, "123");
     return Response.json({ failureType: "3076" });
   };
   await assert.rejects(stream({ id: "123" }), { code: "unavailable" });
-  assert.deepEqual(urls, ["127.0.0.1", "play.music.apple.com"]);
+  assert.deepEqual(urls, ["127.0.0.1", "play.music.apple.com", "amp-api.music.apple.com"]);
+});
+
+test("retries a retired catalog ID with Apple's equivalent in the account storefront", async () => {
+  storage.set("appleMusicAccount", { ...account, storefront: "cn" });
+  host.setting = (key) => key === "storefront" ? "US" : "";
+  const attempts = [];
+  globalThis.fetch = async (url, options) => {
+    const target = new URL(url);
+    if (target.hostname === "play.music.apple.com") {
+      const { salableAdamId } = JSON.parse(options.body);
+      attempts.push(salableAdamId);
+      if (salableAdamId === "1062156034") return Response.json({ failureType: "3076" });
+      assert.equal(salableAdamId, "1871400641");
+      return Response.json({ songList: [{ "hls-playlist-url": "https://media.apple.com/replacement.m3u8" }] });
+    }
+    if (target.hostname === "amp-api.music.apple.com") {
+      assert.equal(target.pathname, "/v1/catalog/cn/songs");
+      assert.equal(target.searchParams.get("filter[equivalents]"), "1062156034");
+      return Response.json({
+        data: [{ id: "999", type: "songs" }],
+        meta: { filters: { equivalents: { "1062156034": [{ id: "1871400641", type: "songs" }] } } },
+      });
+    }
+    if (target.hostname === "play.itunes.apple.com") {
+      assert.equal(JSON.parse(options.body).adamId, "1871400641");
+      return Response.json({ failureType: "2002" });
+    }
+    assert.equal(target.href, "https://media.apple.com/replacement.m3u8");
+    return new Response([
+      "#EXTM3U",
+      '#EXT-X-KEY:URI="data:text/plain;base64,AAAA"',
+      '#EXT-X-MAP:URI="https://media.apple.com/replacement.mp4"',
+      "#EXTINF:60.0,",
+    ].join("\n"));
+  };
+  await assert.rejects(stream({ id: "1062156034" }), { code: "signIn" });
+  assert.deepEqual(attempts, ["1062156034", "1871400641"]);
+});
+
+test("reports a rejected library track without a regional lookup", async () => {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url).hostname, "play.music.apple.com");
+    assert.equal(JSON.parse(options.body).universalLibraryId, "i.missing");
+    return Response.json({ failureType: "3077" });
+  };
+  await assert.rejects(stream({ id: "i.missing" }), {
+    code: "unavailable",
+    message: /no longer offers this library track/,
+  });
 });
 
 test("rejects old requests on sign-out and routes personal uploads to the new account's helper", async () => {

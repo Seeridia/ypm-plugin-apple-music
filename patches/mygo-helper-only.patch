@@ -1,7 +1,7 @@
 diff --git a/src/playback.ts b/src/playback.ts
 --- a/src/playback.ts
 +++ b/src/playback.ts
-@@ -1,38 +1,26 @@
+@@ -1,38 +1,28 @@
 -// Playing a song whole: the web player's playlist for it, its key from
 -// Apple's license server, and amhelper taking the encryption off as the
 -// audio comes in, or ffmpeg where the plugin's zip has no amhelper.
@@ -41,7 +41,10 @@ diff --git a/src/playback.ts b/src/playback.ts
      const code = String(body.failureType);
      if (code === "2002") throw signInAgain();
      if (code === "3076" || code === "3077") {
-       throw fail("unavailable", t("This song isn't available in your country or region"));
+-      throw fail("unavailable", t("This song isn't available in your country or region"));
++      throw Object.assign(fail("unavailable", `${t("Apple Music's web player could not stream this song")} (${code})`), {
++        tryEquivalent: true,
++      });
      }
 -    const why = `${code}${body.customerMessage ? `: ${body.customerMessage}` : ""}`;
 -    throw fail("unavailable", `${t("Apple Music won't play this song")} (${why})`);
@@ -49,7 +52,7 @@ diff --git a/src/playback.ts b/src/playback.ts
    }
    const song = body?.songList?.[0];
    if (!song) throw fail("unavailable", t("Apple Music won't play this song"));
-@@ -41,27 +29,15 @@
+@@ -41,27 +31,18 @@
    return playlist;
  }
  
@@ -78,11 +81,14 @@ diff --git a/src/playback.ts b/src/playback.ts
      if (code === "2002") throw signInAgain();
 -    const why = `${code}${body.customerMessage ? `: ${body.customerMessage}` : ""}`;
 -    throw fail("unavailable", `${t("Apple Music won't play this song")} (${why})`);
++    if (code === "3077") {
++      throw fail("unavailable", t("Apple Music's web player no longer offers this library track. If you have a local copy, add it to YesPlayMusic as a local file."));
++    }
 +    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
    }
    // Only the unencrypted .m4a: a song bought or matched comes as an .m4p,
    // whose key this doesn't ask for.
-@@ -73,25 +49,6 @@
+@@ -73,25 +54,6 @@
      }
    }
    throw fail("unavailable", t("Apple Music won't play this song"));
@@ -108,7 +114,7 @@ diff --git a/src/playback.ts b/src/playback.ts
  }
  
  function m3u8Attributes(line: string): Record<string, string> {
-@@ -111,7 +68,12 @@
+@@ -111,7 +73,12 @@
  }
  
  async function mediaOf(playlistURL: string): Promise<Media> {
@@ -122,7 +128,7 @@ diff --git a/src/playback.ts b/src/playback.ts
    let keyURI = "";
    let mapURI = "";
    let seconds = 0;
-@@ -138,19 +100,15 @@
+@@ -138,19 +105,15 @@
  }
  
  /** The song's content key, in hex, from Apple's license server. */
@@ -150,7 +156,7 @@ diff --git a/src/playback.ts b/src/playback.ts
    });
    if (body?.failureType) {
      const code = String(body.failureType);
-@@ -164,204 +122,19 @@
+@@ -164,204 +127,19 @@
    return hex(match.key);
  }
  

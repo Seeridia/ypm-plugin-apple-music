@@ -1,4 +1,4 @@
-import { error, playbackClient, onSessionReset } from "./account.mjs";
+import { error, playbackClient, onSessionReset, publicCatalog } from "./account.mjs";
 import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
 
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
@@ -163,6 +163,29 @@ function streamGain(loudness) {
   return gain > 0 && Number.isFinite(peak) && peak > 0 ? { gain, peak } : { gain };
 }
 
+async function resolveCatalogSong(state, id) {
+  const { request, storefront } = state.account;
+  const check = () => checkAccount(state);
+  try {
+    return await resolveAAC(id, request, check);
+  } catch (cause) {
+    if (!cause?.tryEquivalent || !/^[a-z]{2}$/.test(storefront)) throw cause;
+    check();
+    const result = await publicCatalog(`/v1/catalog/${storefront}/songs?filter%5Bequivalents%5D=${id}`)
+      .catch((err) => {
+        if (err.code !== "unavailable") throw err;
+        return null;
+      });
+    check();
+    const candidates = result?.meta?.filters?.equivalents?.[id];
+    const replacement = Array.isArray(candidates)
+      ? candidates.find((song) => song?.type === "songs" && isCatalogSong(song.id) && song.id !== id)
+      : null;
+    if (!replacement) throw cause;
+    return resolveAAC(replacement.id, request, check);
+  }
+}
+
 async function play(state, command, id) {
   const result = { type: "m4a", quality: "high", bitRate: 256000 };
   if (isLibrarySong(id)) {
@@ -187,7 +210,7 @@ async function play(state, command, id) {
     }
   }
   [song] = await Promise.all([
-    resolveAAC(id, state.account.request, () => checkAccount(state)),
+    resolveCatalogSong(state, id),
     helperAttempt(state, command).ready,
   ]);
   const { url, body } = await register(state, command, path, song);

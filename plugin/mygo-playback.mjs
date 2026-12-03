@@ -515,7 +515,9 @@ async function webPlayback(id, request) {
     const code = String(body.failureType);
     if (code === "2002") throw signInAgain();
     if (code === "3076" || code === "3077") {
-      throw fail("unavailable", t("This song isn't available in your country or region"));
+      throw Object.assign(fail("unavailable", `${t("Apple Music's web player could not stream this song")} (${code})`), {
+        tryEquivalent: true
+      });
     }
     throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
   }
@@ -534,6 +536,9 @@ async function uploadLink(id, request) {
   if (body?.failureType) {
     const code = String(body.failureType);
     if (code === "2002") throw signInAgain();
+    if (code === "3077") {
+      throw fail("unavailable", t("Apple Music's web player no longer offers this library track. If you have a local copy, add it to YesPlayMusic as a local file."));
+    }
     throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
   }
   for (const song of body?.songList ?? []) {

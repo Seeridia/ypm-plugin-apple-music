@@ -308,6 +308,7 @@ export function playbackClient() {
   const check = () => { currentSession(session.id, generation); };
   return {
     id: session.id,
+    storefront: session.storefront,
     check,
     request(endpoint, body) {
       return requestPlayback(endpoint, { method: "POST", body, userToken: session.userToken, check });
