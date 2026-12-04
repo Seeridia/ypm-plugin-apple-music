@@ -138,14 +138,17 @@ test("web login and the profile use the established session", async () => {
 
 test("library follows Apple's cursor after filtering and uses real album and artist IDs", async () => {
   store.set("appleMusicAccount", oldSession);
+  const existingCover = { url: "https://is1.mzstatic.com/image/cover.jpg" };
   const requests = mockFetch(({ url }) => {
     if (url.searchParams.has("offset")) {
       assert.equal(url.searchParams.get("offset"), "2");
-      return json({ data: [librarySong("i.b", "102")] });
+      const next = librarySong("i.b", "102");
+      next.attributes.artwork = existingCover;
+      return json({ data: [next] });
     }
     const first = librarySong("i.a", "101");
     first.relationships = {
-      albums: { data: [{ type: "library-albums", id: "l.album", attributes: { name: "Album" } }] },
+      albums: { data: [{ type: "library-albums", id: "l.album", attributes: { name: "Album", artwork: existingCover } }] },
       artists: { data: [
         { type: "artists", id: "99", attributes: { name: "One" } },
         { type: "artists", id: "98", attributes: { name: "Two" } },
@@ -161,6 +164,75 @@ test("library follows Apple's cursor after filtering and uses real album and art
   assert.equal(b.more, false);
   assert.equal(requests.length, 2);
   assert.equal(requests[0].url.searchParams.get("include"), "artists,albums");
+});
+
+test("fills retired songs and library albums from Apple's catalog mapping while keeping the original IDs", async () => {
+  store.set("appleMusicAccount", oldSession);
+  const album = { id: "l.album", type: "library-albums", attributes: { name: "Original album" } };
+  const retired = librarySong("i.retired", "101");
+  retired.relationships = { albums: { data: [album] } };
+  const second = librarySong("i.second", "102");
+  const local = { id: "i.local", type: "library-songs", attributes: { name: "Local" } };
+  const replacement = song("201", {
+    artwork: { url: "https://is1.mzstatic.com/replacement/{w}x{h}.{f}" },
+    url: "https://music.apple.com/cn/album/301?i=201",
+  });
+  const requests = mockFetch(({ url }) => {
+    const ids = url.searchParams.get("filter[equivalents]");
+    if (ids) {
+      assert.equal(url.pathname, "/v1/catalog/cn/songs");
+      assert.ok(["101", "101,102"].includes(ids));
+      return json({
+        data: [replacement],
+        meta: { filters: { equivalents: { "101": [{ id: "201", type: "songs" }] } } },
+      });
+    }
+    if (url.pathname === "/v1/me/library/songs") return json({ data: [retired, second, local] });
+    if (url.pathname === "/v1/me/library/playlists/p.saved") {
+      return json({ data: [{ ...libraryPlaylist("p.saved", { name: "Saved" }), relationships: { tracks: { data: [retired] } } }] });
+    }
+    if (url.pathname === "/v1/me/library/albums") return json({ data: [album] });
+    assert.equal(url.pathname, "/v1/me/library/albums/l.album");
+    assert.match(url.searchParams.get("include"), /tracks,.*catalog/);
+    return json({ data: [{ ...album, relationships: { tracks: { data: [retired] } } }] });
+  });
+  const { tracks } = await plugin.library({ kind: "tracks" });
+  assert.deepEqual(tracks.map(({ id }) => id), ["101", "102", "i.local"]);
+  assert.equal(tracks[0].album.id, "l.album");
+  assert.match(tracks[0].album.imageUrl, /600x600\.jpg$/);
+  assert.equal(tracks[1].album.imageUrl, undefined);
+  const list = await plugin.library({ kind: "albums" });
+  assert.match(list.albums[0].imageUrl, /600x600\.jpg$/);
+  assert.equal(list.albums[0].id, "l.album");
+  const detail = await plugin.album({ id: "l.album" });
+  assert.match(detail.album.imageUrl, /1600x1600\.jpg$/);
+  assert.equal(detail.tracks[0].album.imageUrl, detail.album.imageUrl);
+  const playlist = await plugin.playlist({ id: "p.saved" });
+  assert.equal(playlist.tracks[0].id, "101");
+  assert.match(playlist.tracks[0].album.imageUrl, /1200x1200\.jpg$/);
+  assert.equal(requests.filter(({ url }) => url.searchParams.get("filter[equivalents]") === "101,102").length, 1);
+});
+
+test("fetches lyrics for an old queue ID from the equivalent in the signed-in storefront", async () => {
+  store.set("appleMusicAccount", oldSession);
+  settings.storefront = "us";
+  const requests = mockFetch(({ url }) => {
+    if (url.pathname === "/v1/catalog/cn/songs") {
+      assert.equal(url.searchParams.get("filter[equivalents]"), "101");
+      return json({ meta: { filters: { equivalents: { "101": [{ id: "201", type: "songs" }] } } } });
+    }
+    if (url.pathname.startsWith("/v1/catalog/cn/songs/101/")) return json({}, 404);
+    assert.equal(url.pathname, "/v1/catalog/cn/songs/201/syllable-lyrics");
+    return json({ data: [{ attributes: { ttml: '<tt><body><p begin="1s">Lyric</p></body></tt>' } }] });
+  });
+  assert.deepEqual(await plugin.lyrics({ id: "101" }), { lines: [{ start: 1000, text: "Lyric" }] });
+  assert.equal(requests.length, 4);
+});
+
+test("clears cached artwork pages and lyrics once after updating", async () => {
+  assert.equal(await plugin.account(), null);
+  assert.equal(await plugin.account(), null);
+  assert.deepEqual(invalidations, [["album", "library", "playlist", "lyrics", "home", "browse/favorites"]]);
 });
 
 test("album uses inline tracks and a single continuation with the larger detail cover", async () => {

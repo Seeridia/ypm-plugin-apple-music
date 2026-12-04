@@ -1,9 +1,11 @@
 // Apple lyrics endpoint and TTML structure reference (AGPL-3.0-only):
 // https://github.com/LYJW131/mygo-music-apple-music/blob/b5e4f25/src/lyrics.ts
 import { hasSession, personalClient } from "./account.mjs";
+import { equivalentSongs } from "./catalog.mjs";
+import { isCatalogSong } from "./models.mjs";
 
 export async function lyrics({ id } = {}) {
-  if (typeof id !== "string" || !/^\d+$/.test(id) || !hasSession()) return {};
+  if (!isCatalogSong(id) || !hasSession()) return {};
 
   const locale = host.language() || "en";
   const language = {
@@ -19,6 +21,15 @@ export async function lyrics({ id } = {}) {
     "l[script]": "en-Latn",
   });
   const client = personalClient();
+  const direct = await readLyrics(client, id, params, language);
+  if (direct) return direct;
+  const equivalent = (await equivalentSongs(client.storefront, [id])).get(id);
+  client.check();
+  if (!equivalent || equivalent.id === id) return {};
+  return (await readLyrics(client, equivalent.id, params, language)) ?? {};
+}
+
+async function readLyrics(client, id, params, language) {
   const path = `/v1/catalog/${client.storefront}/songs/${id}`;
 
   for (const kind of ["syllable-lyrics", "lyrics"]) {
@@ -36,7 +47,6 @@ export async function lyrics({ id } = {}) {
       if (lines.length) return { lines };
     }
   }
-  return {};
 }
 
 function attribute(tag, name) {

@@ -1,4 +1,5 @@
-import { error, playbackClient, onSessionReset, publicCatalog } from "./account.mjs";
+import { error, playbackClient, onSessionReset } from "./account.mjs";
+import { equivalentSongs } from "./catalog.mjs";
 import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
 
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
@@ -169,19 +170,11 @@ async function resolveCatalogSong(state, id) {
   try {
     return await resolveAAC(id, request, check);
   } catch (cause) {
-    if (!cause?.tryEquivalent || !/^[a-z]{2}$/.test(storefront)) throw cause;
+    if (!cause?.tryEquivalent) throw cause;
     check();
-    const result = await publicCatalog(`/v1/catalog/${storefront}/songs?filter%5Bequivalents%5D=${id}`)
-      .catch((err) => {
-        if (err.code !== "unavailable") throw err;
-        return null;
-      });
+    const replacement = (await equivalentSongs(storefront, [id])).get(id);
     check();
-    const candidates = result?.meta?.filters?.equivalents?.[id];
-    const replacement = Array.isArray(candidates)
-      ? candidates.find((song) => song?.type === "songs" && isCatalogSong(song.id) && song.id !== id)
-      : null;
-    if (!replacement) throw cause;
+    if (!replacement || replacement.id === id) throw cause;
     return resolveAAC(replacement.id, request, check);
   }
 }

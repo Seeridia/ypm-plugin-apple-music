@@ -173,6 +173,12 @@ async function rememberProfile(session, generation) {
 }
 
 export async function account() {
+  // Older cached pages and empty lyrics can outlive a plugin update.
+  const metadataCacheKey = "appleMusicEquivalentMetadataCache";
+  if (host.cache?.invalidate && !host.storage.get(metadataCacheKey)) {
+    host.cache.invalidate(["album", "library", "playlist", "lyrics", "home", "browse/favorites"]);
+    host.storage.set(metadataCacheKey, true);
+  }
   let justVerified = false;
   try {
     justVerified = await useGivenToken();

@@ -1,6 +1,6 @@
 import { error, hasSession, onSessionReset, personalClient } from "./account.mjs";
 import { parseCatalogId } from "./catalog.mjs";
-import { findLibraryId, invalidateLibrary, libraryPath, libraryPlaylists } from "./library.mjs";
+import { fillTrackAlbums, findLibraryId, invalidateLibrary, libraryPath, libraryPlaylists } from "./library.mjs";
 import { toTracks } from "./models.mjs";
 import { pageOffset, visiblePages } from "./pagination.mjs";
 
@@ -50,12 +50,16 @@ function favoritePlaylist(client) {
 
 export async function favoritePage(offset) {
   const client = personalClient();
-  const read = (id) => pages.read({
-    offset: pageOffset(offset),
-    get: client.get,
-    first: `${libraryPath}/playlists/${id}/tracks?limit=${pageSize}&include=catalog`,
-    map: (items) => toTracks(items, client.storefront),
-  });
+  const read = async (id) => {
+    const page = await pages.read({
+      offset: pageOffset(offset),
+      get: client.get,
+      first: `${libraryPath}/playlists/${id}/tracks?limit=${pageSize}&include=catalog`,
+      map: (items) => toTracks(items, client.storefront),
+    });
+    await fillTrackAlbums(client, page.items);
+    return page;
+  };
   let id = await favoritePlaylist(client);
   if (id) {
     try {

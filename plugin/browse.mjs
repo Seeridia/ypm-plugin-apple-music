@@ -1,6 +1,7 @@
 import { error, hasSession, personalClient, publicCatalog } from "./account.mjs";
 import { catalogStorefront } from "./catalog.mjs";
 import { favoritePage } from "./favorites.mjs";
+import { fillTrackAlbums } from "./library.mjs";
 import { artworkUrl, toItem, toTracks } from "./models.mjs";
 import { pages } from "./pagination.mjs";
 
@@ -78,7 +79,9 @@ async function recentTracks(client, limit) {
     songs.push(...(page.data ?? []));
     if (songs.length >= limit) break;
   }
-  return toTracks(songs, client.storefront).slice(0, limit);
+  const tracks = toTracks(songs, client.storefront).slice(0, limit);
+  await fillTrackAlbums(client, tracks);
+  return tracks;
 }
 
 export async function recent() {

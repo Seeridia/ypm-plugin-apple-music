@@ -1,6 +1,6 @@
 import { error, hasSession, personalClient, publicCatalog, onSessionReset } from "./account.mjs";
-import { parseCatalogId } from "./catalog.mjs";
-import { toItem, toTracks } from "./models.mjs";
+import { equivalentSongs, parseCatalogId } from "./catalog.mjs";
+import { artworkUrl, isCatalogSong, toItem, toTrack, toTracks } from "./models.mjs";
 import { allPages, pageOffset, visiblePages } from "./pagination.mjs";
 
 export const libraryPath = "/v1/me/library";
@@ -31,7 +31,55 @@ export async function library({ kind = "tracks", offset = 0 } = {}) {
     map: (entries) => group === "songs" ? toTracks(entries, client.storefront)
       : entries.filter((item) => item?.type === `library-${group}`).map((item) => toItem(item, client.storefront)),
   });
+  if (group === "songs") await fillTrackAlbums(client, items);
+  if (group === "albums") await fillLibraryAlbumCovers(client, items);
   return { [kind]: items, more };
+}
+
+export async function fillTrackAlbums(client, tracks, size) {
+  const missing = tracks.filter((track) => isCatalogSong(track.id) && !track.album.imageUrl);
+  if (!missing.length) return;
+  const matches = await equivalentSongs(client.storefront, missing.map(({ id }) => id)).catch(() => null);
+  client.check();
+  for (const track of missing) {
+    const resource = matches?.get(track.id)?.resource;
+    if (!resource) continue;
+    const album = toTrack(resource, client.storefront, size).album;
+    track.album.id ||= album.id;
+    track.album.name ||= album.name;
+    if (album.imageUrl) track.album.imageUrl ||= album.imageUrl;
+  }
+}
+
+function consistentCover(tracks) {
+  const covers = new Set(tracks.map((track) => track.album.imageUrl).filter(Boolean));
+  return covers.size === 1 ? covers.values().next().value : undefined;
+}
+
+async function fillLibraryAlbumCovers(client, albums) {
+  const missing = albums.filter((album) => !album.imageUrl && resourceIdPattern("albums").test(album.id));
+  if (!missing.length) return;
+  // Apple only includes an album's tracks when looking up one library album at a time.
+  const signal = AbortSignal.timeout(8000);
+  const unresolved = [];
+  for (let offset = 0; offset < missing.length && !signal.aborted; offset += 5) {
+    await Promise.all(missing.slice(offset, offset + 5).map(async (album) => {
+      const result = await client.get(`${libraryPath}/albums/${album.id}?include=tracks,catalog`, { signal }).catch(() => null);
+      client.check();
+      const resource = result?.data?.find((item) => item.id === album.id);
+      if (!resource) return;
+      const linkedArtwork = resource.relationships?.catalog?.data?.[0]?.attributes?.artwork;
+      const tracks = toTracks(resource.relationships?.tracks?.data, client.storefront);
+      const imageUrl = artworkUrl(resource.attributes?.artwork) || artworkUrl(linkedArtwork) || consistentCover(tracks);
+      if (imageUrl) album.imageUrl = imageUrl;
+      else unresolved.push({ album, tracks });
+    }));
+  }
+  await fillTrackAlbums(client, unresolved.flatMap(({ tracks }) => tracks));
+  for (const { album, tracks } of unresolved) {
+    const imageUrl = consistentCover(tracks);
+    if (imageUrl) album.imageUrl = imageUrl;
+  }
 }
 
 export function libraryPlaylists(client) {
@@ -65,7 +113,7 @@ async function collection(group, value) {
   const id = catalog?.id ?? value;
   const path = catalog ? `/v1/catalog/${storefront}/${group}/${id}` : collectionPath(group, id);
   const get = catalog ? publicCatalog : client.get;
-  const include = group === "albums" ? "tracks,artists" : "tracks";
+  const include = group === "albums" ? (catalog ? "tracks,artists" : "tracks,artists,catalog") : "tracks";
   const sameRegion = catalog && client?.storefront === storefront;
   const metadata = `${path}?include=${include}`;
   const [result, otherRegionSaved] = await Promise.all([
@@ -90,7 +138,19 @@ async function collection(group, value) {
   });
   const tracks = toTracks(songs, storefront, 1200);
   if (group === "albums") {
+    if (!catalog && !item.imageUrl) {
+      const linkedArtwork = resource.relationships?.catalog?.data?.[0]?.attributes?.artwork;
+      const imageUrl = artworkUrl(linkedArtwork, 1600) || consistentCover(tracks);
+      if (imageUrl) item.imageUrl = imageUrl;
+      else {
+        await fillTrackAlbums(client, tracks, 1600);
+        const fallback = consistentCover(tracks);
+        if (fallback) item.imageUrl = fallback;
+      }
+    }
     for (const track of tracks) track.album = { id: item.id, name: item.name, imageUrl: item.imageUrl || track.album.imageUrl };
+  } else if (!catalog) {
+    await fillTrackAlbums(client, tracks, 1200);
   }
   return { item, tracks };
 }

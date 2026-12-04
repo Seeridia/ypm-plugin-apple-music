@@ -13,6 +13,28 @@ export function catalogStorefront() {
   return /^[a-z]{2}$/.test(value) ? value : accountStorefront() || "us";
 }
 
+export async function equivalentSongs(storefront, ids) {
+  const matches = new Map();
+  if (!/^[a-z]{2}$/.test(storefront)) return matches;
+  const unique = [...new Set(ids.filter(isCatalogSong))];
+  for (let offset = 0; offset < unique.length; offset += 100) {
+    const batch = unique.slice(offset, offset + 100);
+    const params = new URLSearchParams({ "filter[equivalents]": batch.join(",") });
+    const response = await publicCatalog(`/v1/catalog/${storefront}/songs?${params}`).catch((err) => {
+      if (err.code !== "unavailable") throw err;
+      return null;
+    });
+    const byId = new Map((response?.data ?? []).filter((song) => song?.type === "songs").map((song) => [song.id, song]));
+    const equivalents = response?.meta?.filters?.equivalents;
+    for (const id of batch) {
+      const candidates = equivalents?.[id];
+      const match = Array.isArray(candidates) && candidates.find((song) => song?.type === "songs" && isCatalogSong(song.id));
+      if (match) matches.set(id, { id: match.id, resource: byId.get(match.id) });
+    }
+  }
+  return matches;
+}
+
 export function parseCatalogId(value, kind) {
   if (typeof value !== "string") return null;
   const parts = /^(?:([a-z]{2}):)?(.+)$/.exec(value);
