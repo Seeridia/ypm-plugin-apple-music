@@ -52,6 +52,7 @@ try {
   const targets = [
     ["windows", "amd64", "amhelper.exe"],
     ["darwin", "arm64", "amhelper"],
+    ["darwin", "amd64", "amhelper-macos-x64"],
     ["linux", "amd64", "amhelper-linux-x64"],
   ];
   for (const [GOOS, GOARCH, name] of targets) {
@@ -67,7 +68,7 @@ try {
     await cp(join(work, name), target);
     await chmod(target, os === "windows" ? 0o644 : 0o755);
   }
-  console.log(`Built MyGo playback and Windows x64, macOS arm64 and Linux x64 helpers from ${commit}; ${goVersion}`);
+  console.log(`Built MyGo playback and Windows x64, macOS arm64 and Intel, and Linux x64 helpers from ${commit}; ${goVersion}`);
 } finally {
   if (dirname(work) !== resolve(tmpdir()) || !basename(work).startsWith("ypm-mygo-build-")) {
     throw new Error("Refusing to remove an unexpected build directory");

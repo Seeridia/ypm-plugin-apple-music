@@ -20,7 +20,7 @@ let helpersStarted = 0;
 let playbackWrites = 0;
 
 function runProgram(command, args) {
-  assert.match(command, /^bin\/amhelper(?:\.exe|-linux-x64)?$/, "Playback must use the bundled helper");
+  assert.match(command, /^bin\/amhelper(?:-macos-x64|\.exe|-linux-x64)?$/, "Playback must use the bundled helper");
   helpersStarted++;
   const child = spawn(join(plugin, command), args, { stdio: ["pipe", "pipe", "ignore"] });
   children.add(child);
