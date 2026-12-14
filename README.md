@@ -29,7 +29,7 @@
 
 ## 播放与兼容性
 
-全曲使用 **AAC 256 kbps**。实际可播放内容取决于 Apple Music 订阅、地区及曲目版权。插件自带 `amhelper`，支持 Windows x64、macOS Apple Silicon 和 Linux x64，无需安装 Go 或 FFmpeg。Apple Music 资料库中的个人上传 M4A 也由该助手播放。
+全曲使用 **AAC 256 kbps**。实际可播放内容取决于 Apple Music 订阅、地区及曲目版权。插件自带播放助手，支持 Windows x64、macOS Apple Silicon、macOS Intel 和 Linux x64，无需安装 Go 或 FFmpeg。Apple Music 资料库中的个人上传 M4A 也由该助手播放。
 
 每个插件实例共享一个助手。助手在启动时自动分配本机端口，播放器和预下载可以同时读取同一个音频地址。
 
@@ -41,6 +41,12 @@ macOS Apple Silicon
 
 ```sh
 chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper"
+```
+
+macOS Intel
+
+```sh
+chmod u+x "$HOME/Library/Application Support/YesPlayMusic/plugins/apple-music-catalog/bin/amhelper-macos-x64"
 ```
 
 Linux x64

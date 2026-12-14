@@ -13,7 +13,7 @@ if (manifest.main !== "index.mjs" || manifest.icon !== "icon.png") {
   throw new Error("Update the release file list to match the plugin manifest.");
 }
 
-const helpers = ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64"];
+const helpers = ["bin/amhelper", "bin/amhelper-macos-x64", "bin/amhelper.exe", "bin/amhelper-linux-x64"];
 const files = [
   "plugin.json", "index.mjs", "account.mjs", "apple-api.mjs", "activity.mjs", "models.mjs", "pagination.mjs", "playlists.mjs", "browse.mjs", "catalog.mjs",
   "favorites.mjs", "library.mjs", "lyrics.mjs", "mygo-playback.mjs", "playback.mjs",
@@ -30,6 +30,10 @@ if (windowsHelper.toString("ascii", 0, 2) !== "MZ" || peOffset < 0 ||
 const macHelper = await readFile(join(plugin, "bin/amhelper"));
 if (macHelper.length < 8 || macHelper.readUInt32LE(0) !== 0xfeedfacf || macHelper.readUInt32LE(4) !== 0x0100000c) {
   throw new Error("Expected a macOS arm64 amhelper");
+}
+const macIntelHelper = await readFile(join(plugin, "bin/amhelper-macos-x64"));
+if (macIntelHelper.length < 8 || macIntelHelper.readUInt32LE(0) !== 0xfeedfacf || macIntelHelper.readUInt32LE(4) !== 0x01000007) {
+  throw new Error("Expected a macOS x64 amhelper-macos-x64");
 }
 const linuxHelper = await readFile(join(plugin, "bin/amhelper-linux-x64"));
 if (linuxHelper.length < 20 || linuxHelper.readUInt32BE(0) !== 0x7f454c46 ||
@@ -52,6 +56,7 @@ try {
     await copyFile(join(root, file), join(payload, file));
   }
   await chmod(join(payload, "bin/amhelper"), 0o755);
+  await chmod(join(payload, "bin/amhelper-macos-x64"), 0o755);
   await chmod(join(payload, "bin/amhelper-linux-x64"), 0o755);
   const archive = join(work, name);
   execFileSync("zip", ["-q", "-X", "-r", archive, "."], { cwd: payload, stdio: "inherit" });

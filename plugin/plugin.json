@@ -16,7 +16,7 @@
   ],
   "permissions": {
     "network": ["music.apple.com", "amp-api.music.apple.com", "play.music.apple.com", "play.itunes.apple.com", "*.itunes.apple.com", "*.mzstatic.com"],
-    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amhelper-linux-x64", "/bin/chmod"]
+    "process": ["bin/amhelper", "bin/amhelper-macos-x64", "bin/amhelper.exe", "bin/amhelper-linux-x64", "/bin/chmod"]
   },
   "settings": [
     {

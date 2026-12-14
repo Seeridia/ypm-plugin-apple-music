@@ -25,11 +25,12 @@ export function resetPlayback() {
 onSessionReset(resetPlayback);
 
 function helperProgram() {
-  const x64 = host.arch === "amd64" || host.arch === "x64";
+  const x64 = host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64";
   if (host.platform === "windows" && x64) return "bin/amhelper.exe";
   if (host.platform === "darwin" && host.arch === "arm64") return "bin/amhelper";
+  if (host.platform === "darwin" && x64) return "bin/amhelper-macos-x64";
   if (host.platform === "linux" && x64) return "bin/amhelper-linux-x64";
-  throw error("unsupported", "Apple Music playback supports Windows x64, macOS Apple Silicon, and Linux x64 in this plugin.");
+  throw error("unsupported", "Apple Music playback supports Windows x64, macOS Apple Silicon and Intel, and Linux x64 in this plugin.");
 }
 
 function checkAccount(state) {

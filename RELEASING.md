@@ -5,7 +5,7 @@
 [plugin/plugin.json](plugin/plugin.json) 是 YesPlayMusic 读取的清单。它位于源码的 `plugin/` 目录和发行 ZIP 的根目录。
 
 - `id` 和 `name` 是必填项。入口 `main` 指向同目录的 `index.mjs`，图标 `icon` 指向 `icon.png`。运行时能力由入口模块的导出函数声明，例如 `search`、`lyrics` 和 `stream`。
-- `permissions.network` 列出插件访问的 Apple 服务。`permissions.process` 声明 `bin/amhelper`、`bin/amhelper.exe`、`bin/amhelper-linux-x64` 和 `/bin/chmod`。Unix 助手无法启动时，插件可用 `/bin/chmod` 为助手恢复执行权限。运行本机程序需要用户授权。
+- `permissions.network` 列出插件访问的 Apple 服务。`permissions.process` 声明 `bin/amhelper`、`bin/amhelper-macos-x64`、`bin/amhelper.exe`、`bin/amhelper-linux-x64` 和 `/bin/chmod`。Unix 助手无法启动时，插件可用 `/bin/chmod` 为助手恢复执行权限。运行本机程序需要用户授权。
 - `settings` 提供备用登录令牌、搜索地区和收听记录开关，`navigation` 声明首页、收藏歌曲和排行榜入口。`author` 可按需填写。
 
 ## 版本与发行包
@@ -16,7 +16,7 @@
 
 ## 从默认分支分发
 
-公开仓库可以通过仓库地址安装。没有 GitHub Release 时，YesPlayMusic 会下载默认分支的源码 ZIP，并找到 `plugin/plugin.json`。推送前检查 `plugin/` 包含图标、本地化及三个平台的助手。仓库处于私有状态时，使用有权限的 GitHub 账号下载源码，再从本地文件夹安装。
+公开仓库可以通过仓库地址安装。没有 GitHub Release 时，YesPlayMusic 会下载默认分支的源码 ZIP，并找到 `plugin/plugin.json`。推送前检查 `plugin/` 包含图标、本地化及四个目标的助手。仓库处于私有状态时，使用有权限的 GitHub 账号下载源码，再从本地文件夹安装。
 
 YesPlayMusic 3.0.0 和 3.1.1 的 ZIP 解压会丢失 Unix 执行权限，默认分支 ZIP 和 Release ZIP 都受影响。用链接全新安装或更新后，授权运行本机程序，播放一首未缓存的歌曲，验证插件能恢复助手的执行位。 [兼容性说明](README.md#播放与兼容性) · [3.1.1 宿主解压实现](https://github.com/qier222/YesPlayMusic/blob/v3.1.1/lib/plugin/installer.dart#L726-L752)
 
@@ -30,7 +30,7 @@ node --test scripts/verify-plugin.mjs scripts/verify-playback.mjs
 node scripts/verify-live.mjs
 ```
 
-脚本生成 `dist/` 中的 ZIP，检查三个助手的文件架构、进程权限及压缩包完整性。发布前解压该 ZIP，用 YesPlayMusic 的**从本地文件夹安装…**验证一次安装或更新。检查版本和图标，验证已有会话、搜索和全曲播放。
+脚本生成 `dist/` 中的 ZIP，检查四个助手的文件架构、进程权限及压缩包完整性。发布前解压该 ZIP，用 YesPlayMusic 的**从本地文件夹安装…**验证一次安装或更新。检查版本和图标，验证已有会话、搜索和全曲播放。
 
 本机已有有效的 Apple Music 登录时，运行 `node scripts/verify-live-playback.mjs`，也可用第一个参数指定 `storage.json`。脚本默认识别 Windows/macOS/Linux 数据路径，仅在内存中使用已有会话，不修改会话文件。它验证四次并发取流、同一地址顺序及同时读取、取消一个读取后继续播放，以及助手清理和重启；网络请求需能访问 Apple 服务。
 
@@ -38,7 +38,7 @@ node scripts/verify-live.mjs
 
 ### 0.5.3 播放重构验证
 
-- macOS Apple Silicon 使用已有 Apple Music 登录，验证 AAC 冷启动、并发和取消读取、助手重启。另在应用了独立宿主补丁的 YesPlayMusic 3.0.0 运行时验证 ZIP 安装和更新、20 次取流共用端口，以及关闭插件后释放端口。
+- macOS Apple Silicon 使用已有 Apple Music 登录，验证 AAC 冷启动、并发和取消读取、助手重启。Intel Mac 已加入相同的构建和打包流程，实机播放仍待验证。另在应用了独立宿主补丁的 YesPlayMusic 3.0.0 运行时验证 ZIP 安装和更新、20 次取流共用端口，以及关闭插件后释放端口。
 - Linux x64 在容器中运行打包的助手，验证启动、回环 HTTP 和关闭 stdin 后退出。交叉构建的 Go 测试覆盖 AAC 和个人上传处理。
 - Windows x64 完成重建和架构检查，桌面播放重测待完成。Linux x64 的桌面宿主播放也待验证。
 
@@ -48,7 +48,7 @@ node scripts/verify-live.mjs
 - Windows 真实助手及 Apple Music 会话：四次并发取流共享一个进程；同一地址顺序和并行读取通过；取消一个连接时另一个连接仍完整返回音频；清理后可重新启动。完整音频每次为 6,643,036 字节。
 - YesPlayMusic 3.0.0：用户确认正常播放、预下载切歌、连续下一首至少 20 次、返回同一首及拖动进度全部通过。用户从托盘退出后，进程检查确认没有遗留助手。
 - 固定上游 Go 助手的现有测试、曲库 US/CN 搜索、全部 JavaScript 模块语法、发行 ZIP 完整性和两个助手架构检查通过。重新构建的播放模块及两个二进制哈希一致。
-- macOS Apple Silicon 仅完成交叉编译、架构和打包检查；尚未进行 macOS 实机播放验收。
+- macOS Apple Silicon 仅完成交叉编译、架构和打包检查；Intel Mac 尚未进行 macOS 实机播放验收。
 
 ### 0.6.0 验收清单
 
@@ -60,7 +60,7 @@ node scripts/verify-live.mjs
 ### 0.6.0 验证记录
 
 - JavaScript 回归 23 项通过，覆盖账号切换、数据映射和分页、歌单操作、收听记录筛选及助手的权限修复和重启。发行 ZIP 检查通过。
-- macOS Apple Silicon 使用原版 YesPlayMusic 3.0.0 和 3.1.1 的安装器及插件运行时验证 ZIP 安装、更新、助手执行位修复和真实取流。3.1.1 安装器和插件集成测试共 27 项通过。
+- macOS Apple Silicon 使用原版 YesPlayMusic 3.0.0 和 3.1.1 的安装器及插件运行时验证 ZIP 安装、更新、助手执行位修复和真实取流。Intel Mac 已加入交叉构建、架构和发行包检查，实机播放仍待验收。3.1.1 安装器和插件集成测试共 27 项通过。
 - Linux x64 容器验证打包助手的真实 AAC 取流、并发和取消读取、退出和重启。原版 3.1.1 客户端在隔离配置和 PipeWire 环境下验证了令牌登录和实际解码播放。测试从无执行位的助手开始，确认自动修复后连续切歌 20 次和拖动进度都正常，期间共用一个助手，退出后进程随之清理。WebKitGTK 网页登录组件通过本地 Cookie 测试。
 - 临时歌单的新建、添加、重命名、排序、移除及删除均经 Apple Music 的真实账号读回确认。
 - Windows x64 完成二进制架构和发行包检查。原生 Windows 桌面、Windows 和 Linux 的 Apple 网页交互登录，以及 Apple 收听记录的远端持久化仍待验收。

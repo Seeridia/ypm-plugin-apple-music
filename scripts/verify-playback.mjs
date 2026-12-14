@@ -103,6 +103,8 @@ test("recovers from a synchronous spawn failure and a malformed handshake", asyn
 
 for (const [platform, arch, helper] of [
   ["darwin", "arm64", "bin/amhelper"],
+  ["darwin", "amd64", "bin/amhelper-macos-x64"],
+  ["darwin", "x64", "bin/amhelper-macos-x64"],
   ["linux", "amd64", "bin/amhelper-linux-x64"],
 ]) {
   test(`restores executable permission once for concurrent streams on ${platform}`, async () => {
