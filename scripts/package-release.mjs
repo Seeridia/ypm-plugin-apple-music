@@ -33,10 +33,6 @@ const helpers = [
   "bin/amhelper-macos-x64",
   "bin/amhelper.exe",
   "bin/amhelper-linux-x64",
-  "bin/amhelper-native",
-  "bin/amhelper-native-macos-x64",
-  "bin/amhelper-native.exe",
-  "bin/amhelper-native-linux-x64",
 ];
 const processPermissions = [...helpers, "/bin/chmod"];
 const files = [
@@ -48,7 +44,6 @@ const files = [
   "models.mjs",
   "pagination.mjs",
   "playlists.mjs",
-  "native-helper.mjs",
   "browse.mjs",
   "catalog.mjs",
   "favorites.mjs",
@@ -98,11 +93,6 @@ assertPE(
   await readHelper("bin/amhelper.exe"),
   "a Windows x64 helper",
 );
-assertPE(
-  "bin/amhelper-native.exe",
-  await readHelper("bin/amhelper-native.exe"),
-  "a Windows x64 native helper",
-);
 assertMachO(
   "bin/amhelper",
   await readHelper("bin/amhelper"),
@@ -110,32 +100,15 @@ assertMachO(
   "a macOS arm64 helper",
 );
 assertMachO(
-  "bin/amhelper-native",
-  await readHelper("bin/amhelper-native"),
-  0x0100000c,
-  "a macOS arm64 native helper",
-);
-assertMachO(
   "bin/amhelper-macos-x64",
   await readHelper("bin/amhelper-macos-x64"),
   0x01000007,
   "a macOS Intel helper",
 );
-assertMachO(
-  "bin/amhelper-native-macos-x64",
-  await readHelper("bin/amhelper-native-macos-x64"),
-  0x01000007,
-  "a macOS Intel native helper",
-);
 assertELF(
   "bin/amhelper-linux-x64",
   await readHelper("bin/amhelper-linux-x64"),
   "a Linux x64 helper",
-);
-assertELF(
-  "bin/amhelper-native-linux-x64",
-  await readHelper("bin/amhelper-native-linux-x64"),
-  "a Linux x64 native helper",
 );
 if (
   JSON.stringify(manifest.permissions.process) !==
@@ -160,9 +133,6 @@ try {
   await chmod(join(payload, "bin/amhelper"), 0o755);
   await chmod(join(payload, "bin/amhelper-linux-x64"), 0o755);
   await chmod(join(payload, "bin/amhelper-macos-x64"), 0o755);
-  await chmod(join(payload, "bin/amhelper-native"), 0o755);
-  await chmod(join(payload, "bin/amhelper-native-macos-x64"), 0o755);
-  await chmod(join(payload, "bin/amhelper-native-linux-x64"), 0o755);
   const archive = join(work, name);
   execFileSync("zip", ["-q", "-X", "-r", archive, "."], {
     cwd: payload,

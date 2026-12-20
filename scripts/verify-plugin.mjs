@@ -4,7 +4,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import * as plugin from "../plugin/index.mjs";
 
 const publicToken = `x.${Buffer.from(JSON.stringify({ exp: Math.ceil(Date.now() / 1000) + 3600 })).toString("base64url")}.x`;
-const oldSession = { id: "current", userToken: "existing-session", storefront: "cn", source: "web" };
+const oldSession = { id: "current", userToken: "existing-session", storefront: "cn" };
 const liveFetch = globalThis.fetch;
 const song = (id, extra = {}) => ({ id, type: "songs", attributes: { name: `Song ${id}`, playParams: { id }, ...extra } });
 const librarySong = (id, catalogId) => ({ id, type: "library-songs", attributes: { name: id, playParams: { catalogId } } });
@@ -47,51 +47,6 @@ beforeEach(() => {
 afterEach(() => {
   plugin.signOut();
   globalThis.fetch = liveFetch;
-});
-
-test("sign-out cannot be undone by a late settings-token verification", async () => {
-  const started = Promise.withResolvers();
-  const answer = Promise.withResolvers();
-  settings.mediaUserToken = "dummy-" + "pending";
-  const requests = mockFetch(() => {
-    started.resolve();
-    return answer.promise;
-  });
-  const a = plugin.account();
-  const b = plugin.account();
-  await started.promise;
-  plugin.signOut();
-  answer.resolve(json({ data: [{ id: "us" }] }));
-  assert.deepEqual(await Promise.all([a, b]), [null, null]);
-  assert.equal(await plugin.account(), null);
-  assert.equal(requests.length, 1);
-  assert.equal(store.has("appleMusicAccount"), false);
-  assert.match(store.get("appleMusicGivenToken"), /^md5:[a-f0-9]{32}$/);
-});
-
-test("switching an unsaved token discards the old check; Test Connection uses the draft without signing in", async () => {
-  const started = Promise.withResolvers();
-  const answer = Promise.withResolvers();
-  settings.mediaUserToken = "old-token";
-  const requests = mockFetch(({ token, url }) => {
-    if (token === "old-token") {
-      started.resolve();
-      return answer.promise;
-    }
-    if (url.pathname.endsWith("/storefront")) return json({ data: [{ id: "jp" }] });
-    return json({ data: [] });
-  });
-  const a = plugin.account();
-  await started.promise;
-  settings.mediaUserToken = "new-token";
-  answer.resolve(json({ data: [{ id: "us" }] }));
-  assert.equal(await a, null);
-  assert.match(await plugin.testConnection({ settings: { mediaUserToken: "draft-token" } }), /account connection/);
-  assert.equal(requests.at(-1).token, "draft-token");
-  assert.equal(store.has("appleMusicAccount"), false);
-  assert.match((await plugin.account()).name, /JP/);
-  assert.equal(store.get("appleMusicAccount").userToken, "new-token");
-  assert.match(store.get("appleMusicGivenToken"), /^md5:/);
 });
 
 test("expiry of the old session cannot cancel a new web sign-in", async () => {

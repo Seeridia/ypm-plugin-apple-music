@@ -5,14 +5,14 @@ import {
   requestApple,
   requestPlayback,
   sendListeningEvent,
+  userAgent,
+  webOrigin,
 } from "./apple-api.mjs";
-import { nativeSignIn, nativeSignOut, nativeToken } from "./native-helper.mjs";
 import { artworkUrl } from "./models.mjs";
 
 export { error, publicCatalog } from "./apple-api.mjs";
 
 const sessionKey = "appleMusicAccount";
-const nativeKey = "nativeAccount";
 const profileKey = "appleMusicProfile";
 const storefrontPath = "/v1/me/storefront";
 const profileKept = 24 * 60 * 60 * 1000;
@@ -28,10 +28,6 @@ export function onSessionReset(reset) {
 
 function savedSession() {
   return host.storage.get(sessionKey);
-}
-
-function nativeState() {
-  return host.storage.get(nativeKey) ?? {};
 }
 
 function currentSession(id, generation) {
@@ -57,6 +53,21 @@ function asAccount(session) {
   };
 }
 
+function cookieValue(cookie, name) {
+  if (typeof cookie !== "string") return "";
+  for (const part of cookie.split(";")) {
+    const at = part.indexOf("=");
+    if (at <= 0 || part.slice(0, at).trim() !== name) continue;
+    const value = part.slice(at + 1).trim().replace(/^"(.*)"$/, "$1");
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  return "";
+}
+
 function validUserToken(token) {
   return typeof token === "string" && /^[\x21-\x7e]{1,8192}$/.test(token);
 }
@@ -69,6 +80,12 @@ function readStorefront(result) {
   return id;
 }
 
+async function verifySession(userToken) {
+  return readStorefront(
+    await requestApple(checkedApiPath(storefrontPath).href, { userToken }),
+  );
+}
+
 function replaceSession(session) {
   sessionGeneration++;
   if (session) host.storage.set(sessionKey, session);
@@ -77,69 +94,15 @@ function replaceSession(session) {
   for (const reset of sessionResetters) reset();
 }
 
-function sessionId(accountId, userToken) {
-  return accountId || host.crypto.md5(userToken);
-}
-
-async function activateNative(result, reset = true) {
-  const userToken = result?.token;
-  if (!validUserToken(userToken)) {
-    throw error(
-      "signIn",
-      "Apple Music did not return a valid media user token.",
-    );
-  }
-  const old = savedSession();
-  const id = sessionId(result.accountId, userToken);
-  let storefront =
-    typeof result.region === "string" ? result.region.toLowerCase() : "";
-  if (!/^[a-z]{2}$/.test(storefront)) {
-    storefront = readStorefront(
-      await requestApple(checkedApiPath(storefrontPath).href, { userToken }),
-    );
-  }
+function commitSignIn(userToken, storefront) {
   const session = {
-    id,
-    accountId: result.accountId || old?.accountId,
+    id: host.crypto.md5(userToken),
     storefront,
     userToken,
-    source: "native",
   };
-  host.storage.set(nativeKey, {
-    accountId: session.accountId,
-    token: userToken,
-    region: storefront,
-    signedOut: false,
-  });
-  if (reset && (old?.id !== id || old?.userToken !== userToken))
-    replaceSession(null);
-  host.storage.set(sessionKey, session);
+  if (savedSession()?.id === session.id) host.storage.set(sessionKey, session);
+  else replaceSession(session);
   return session;
-}
-
-async function refreshNativeSession(session, generation) {
-  const got = await nativeToken(
-    session.accountId ?? nativeState().accountId ?? "",
-    true,
-  );
-  const next = await activateNative(got, false);
-  currentSession(session.id, generation);
-  return next;
-}
-
-async function withNativeRefresh(session, generation, request) {
-  try {
-    return await request(session.userToken);
-  } catch (cause) {
-    if (
-      session.source !== "native" ||
-      (cause.status !== 401 && cause.status !== 403)
-    )
-      throw cause;
-    const next = await refreshNativeSession(session, generation);
-    Object.assign(session, next);
-    return request(session.userToken);
-  }
 }
 
 async function rememberProfile(session, generation) {
@@ -199,22 +162,9 @@ export async function account() {
     host.storage.set(metadataCacheKey, true);
   }
 
-  const state = nativeState();
-  if (state.signedOut) return null;
-  let session = savedSession();
-  if (session?.source !== "native") {
-    if (session) replaceSession(null);
-    session = null;
-  }
-  if (!session && state.token) {
-    try {
-      session = await activateNative(state, false);
-    } catch {
-      return null;
-    }
-  }
+  const session = savedSession();
   const generation = sessionGeneration;
-  if (!session) return null;
+  if (!session?.userToken) return null;
   try {
     const client = makeClient(session, generation);
     const storefront = readStorefront(await client.get(storefrontPath));
@@ -226,17 +176,51 @@ export async function account() {
     }
     await rememberProfile(session, generation);
   } catch (cause) {
-    if (cause.code === "signIn" && generation === sessionGeneration)
+    if (cause.code === "signIn" && generation === sessionGeneration) {
       replaceSession(null);
+    }
   }
   return generation === sessionGeneration ? asAccount(savedSession()) : null;
 }
 
 export async function signIn() {
   const attempt = ++loginAttempt;
-  const result = await nativeSignIn();
+  if (typeof host.webSignIn !== "function") {
+    throw error(
+      "unsupported",
+      "This version of YesPlayMusic can't show Apple Music's sign-in page.",
+    );
+  }
+
+  let cookie;
+  try {
+    ({ cookie } = await host.webSignIn({
+      url: `${webOrigin}/${accountStorefront() || "us"}/browse`,
+      cookiesOf: webOrigin,
+      until: ["media-user-token"],
+      userAgent,
+    }));
+  } catch (cause) {
+    if (attempt !== loginAttempt) return null;
+    const message = String(cause?.message ?? cause ?? "");
+    if (/cancel|closed by|window.*clos/i.test(message)) {
+      throw error("signIn", "Apple Music sign-in was cancelled.");
+    }
+    throw error(
+      "setup",
+      "Apple Music could not open the sign-in window. Check your system's web view.",
+    );
+  }
   if (attempt !== loginAttempt) return null;
-  const session = await activateNative(result, true);
+
+  const userToken = cookieValue(cookie ?? "", "media-user-token");
+  if (!validUserToken(userToken)) {
+    throw error("signIn", "Apple Music didn't sign you in.");
+  }
+  const storefront = await verifySession(userToken);
+  if (attempt !== loginAttempt) return null;
+
+  const session = commitSignIn(userToken, storefront);
   const generation = sessionGeneration;
   await rememberProfile(session, generation);
   return attempt === loginAttempt && generation === sessionGeneration
@@ -246,20 +230,12 @@ export async function signIn() {
 
 export function signOut() {
   loginAttempt++;
-  const state = nativeState();
-  host.storage.set(nativeKey, {
-    accountId: state.accountId,
-    token: "",
-    region: state.region,
-    signedOut: true,
-  });
-  void nativeSignOut(state.accountId ?? "");
   replaceSession(null);
 }
 
 export async function testConnection({ settings = {} } = {}) {
   const session = savedSession();
-  if (session?.source === "native") {
+  if (session?.userToken) {
     await makeClient(session, sessionGeneration).get(storefrontPath);
     return host.t("Apple Music account connection succeeded.");
   }
@@ -295,25 +271,20 @@ export async function profile() {
 
 function requireSession(message) {
   const session = savedSession();
-  if (!session?.userToken || session.source !== "native")
-    throw error("signIn", message);
+  if (!session?.userToken) throw error("signIn", message);
   return session;
 }
 
 function makeClient(session, generation = sessionGeneration) {
-  const check = () => {
-    currentSession(session.id, generation);
-  };
+  const check = () => currentSession(session.id, generation);
+  const auth = { check, userToken: session.userToken };
   const request = (method, path, body, signal) =>
-    withNativeRefresh(session, generation, (userToken) =>
-      requestApple(checkedApiPath(path).href, {
-        method,
-        body,
-        signal,
-        userToken,
-        check,
-      }),
-    );
+    requestApple(checkedApiPath(path).href, {
+      ...auth,
+      method,
+      body,
+      signal,
+    });
   return {
     id: session.id,
     storefront: session.storefront,
@@ -329,17 +300,18 @@ function makeClient(session, generation = sessionGeneration) {
 export function playbackClient() {
   const session = requireSession("Sign in to play Apple Music songs.");
   const generation = sessionGeneration;
-  const check = () => {
-    currentSession(session.id, generation);
-  };
+  const check = () => currentSession(session.id, generation);
   return {
     id: session.id,
     storefront: session.storefront,
     check,
     request(endpoint, body) {
-      return withNativeRefresh(session, generation, (userToken) =>
-        requestPlayback(endpoint, { method: "POST", body, userToken, check }),
-      );
+      return requestPlayback(endpoint, {
+        method: "POST",
+        body,
+        userToken: session.userToken,
+        check,
+      });
     },
   };
 }
@@ -349,8 +321,9 @@ export function listeningClient() {
   const generation = sessionGeneration;
   const check = () => {
     currentSession(session.id, generation);
-    if (host.setting("listeningHistory") !== "true")
+    if (host.setting("listeningHistory") !== "true") {
       throw error("unsupported", "Listening history sync is disabled.");
+    }
   };
   return {
     storefront: session.storefront,
@@ -366,9 +339,7 @@ export function personalClient() {
 }
 
 export function hasSession() {
-  return Boolean(
-    savedSession()?.userToken && savedSession()?.source === "native",
-  );
+  return Boolean(savedSession()?.userToken);
 }
 
 export function accountStorefront() {

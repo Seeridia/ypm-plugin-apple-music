@@ -9,7 +9,6 @@ const account = {
   id: "account-a",
   userToken: "test-user-a",
   storefront: "us",
-  source: "native",
 };
 const cacheKey = "appleMusicPlaybackCache";
 const song = {
@@ -50,14 +49,6 @@ function child(command) {
 beforeEach(() => {
   storage = new Map([
     ["appleMusicAccount", account],
-    [
-      "nativeAccount",
-      {
-        token: account.userToken,
-        region: account.storefront,
-        signedOut: false,
-      },
-    ],
     ["appleMusicDeveloperToken", developerToken],
     [
       cacheKey,

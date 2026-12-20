@@ -28,10 +28,6 @@
       "bin/amhelper-macos-x64",
       "bin/amhelper.exe",
       "bin/amhelper-linux-x64",
-      "bin/amhelper-native",
-      "bin/amhelper-native-macos-x64",
-      "bin/amhelper-native.exe",
-      "bin/amhelper-native-linux-x64",
       "/bin/chmod"
     ]
   },

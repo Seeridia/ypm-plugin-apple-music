@@ -6,7 +6,7 @@
 
 - `id` 和 `name` 是必填项。入口 `main` 指向同目录的 `index.mjs`，图标 `icon` 指向 `icon.png`。运行时能力由入口模块的导出函数声明，例如 `search`、`lyrics` 和 `stream`。
 - `permissions.network` 列出插件访问的 Apple 服务。`permissions.process` 声明 `bin/amhelper`、`bin/amhelper-macos-x64`、`bin/amhelper.exe`、`bin/amhelper-linux-x64` 和 `/bin/chmod`。Unix 助手无法启动时，插件可用 `/bin/chmod` 为助手恢复执行权限。运行本机程序需要用户授权。
-- `settings` 提供备用登录令牌、搜索地区和收听记录开关，`navigation` 声明首页、收藏歌曲和排行榜入口。`author` 可按需填写。
+- `settings` 提供搜索地区和收听记录开关，`navigation` 声明首页、收藏歌曲和排行榜入口。`author` 可按需填写。
 
 ## 版本与发行包
 

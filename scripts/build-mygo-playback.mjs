@@ -12,31 +12,20 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
-if (!process.argv[2] || !process.argv[3]) {
+if (!process.argv[2]) {
   throw new Error(
-    "Usage: node scripts/build-mygo-playback.mjs /path/to/mygo-music-apple-music-legacy /path/to/mygo-music-apple-music-native",
+    "Usage: node scripts/build-mygo-playback.mjs /path/to/mygo-music-apple-music",
   );
 }
 const source = resolve(process.argv[2]);
-const nativeSource = resolve(process.argv[3]);
 const root = resolve(import.meta.dirname, "..");
 const plugin = join(root, "plugin");
 const pinned = "b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac";
-const nativePinned = "9b0532bcc32af356a32859ca3685641fc82d9980";
 const commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], {
   encoding: "utf8",
 }).trim();
 if (commit !== pinned)
   throw new Error(`Expected MyGo Apple Music ${pinned}, got ${commit}`);
-const nativeCommit = execFileSync(
-  "git",
-  ["-C", nativeSource, "rev-parse", "HEAD"],
-  { encoding: "utf8" },
-).trim();
-if (nativeCommit !== nativePinned)
-  throw new Error(
-    `Expected MyGo native helper ${nativePinned}, got ${nativeCommit}`,
-  );
 if (
   execFileSync(
     "git",
@@ -46,15 +35,6 @@ if (
 ) {
   throw new Error("Expected an unmodified upstream checkout");
 }
-if (
-  execFileSync(
-    "git",
-    ["-C", nativeSource, "status", "--porcelain", "--untracked-files=no"],
-    { encoding: "utf8" },
-  ).trim()
-) {
-  throw new Error("Expected an unmodified native helper checkout");
-}
 const go = process.env.GO_BINARY || "go";
 const goEnv = { ...process.env, GOTOOLCHAIN: "auto", CGO_ENABLED: "0" };
 const goVersion = execFileSync(go, ["version"], {
@@ -62,7 +42,7 @@ const goVersion = execFileSync(go, ["version"], {
   env: goEnv,
 }).trim();
 
-const requireFromSource = createRequire(join(nativeSource, "package.json"));
+const requireFromSource = createRequire(join(source, "package.json"));
 const { build } = requireFromSource("esbuild");
 const work = await mkdtemp(join(tmpdir(), "ypm-mygo-build-"));
 try {
@@ -86,7 +66,7 @@ try {
   await build({
     stdin: {
       contents:
-        'export { resolveAAC, soundCheck, uploadLink } from "./src/playback.ts";',
+        'export { resolveAAC, uploadLink } from "./src/playback.ts";',
       resolveDir: work,
       sourcefile: "mygo-playback-entry.ts",
       loader: "ts",
@@ -126,30 +106,6 @@ try {
       },
     );
   }
-  const nativeTargets = [
-    ["windows", "amd64", "amhelper-native.exe"],
-    ["darwin", "arm64", "amhelper-native"],
-    ["darwin", "amd64", "amhelper-native-macos-x64"],
-    ["linux", "amd64", "amhelper-native-linux-x64"],
-  ];
-  for (const [GOOS, GOARCH, name] of nativeTargets) {
-    execFileSync(
-      go,
-      [
-        "build",
-        "-trimpath",
-        "-ldflags=-s -w -buildid=",
-        "-o",
-        join(work, name),
-        ".",
-      ],
-      {
-        cwd: join(nativeSource, "helper"),
-        stdio: "inherit",
-        env: { ...goEnv, GOOS, GOARCH },
-      },
-    );
-  }
   // Publish build outputs only after all targets succeed.
   await mkdir(join(plugin, "bin"), { recursive: true });
   await writeFile(join(plugin, "mygo-playback.mjs"), bundled);
@@ -158,14 +114,7 @@ try {
     await cp(join(work, name), target);
     await chmod(target, os === "windows" ? 0o644 : 0o755);
   }
-  for (const [os, , name] of nativeTargets) {
-    const target = join(plugin, "bin", name);
-    await cp(join(work, name), target);
-    await chmod(target, os === "windows" ? 0o644 : 0o755);
-  }
-  console.log(
-    `Built HTTP playback from ${commit} and native login from ${nativeCommit}; ${goVersion}`,
-  );
+  console.log(`Built playback from ${commit}; ${goVersion}`);
 } finally {
   if (
     dirname(work) !== resolve(tmpdir()) ||

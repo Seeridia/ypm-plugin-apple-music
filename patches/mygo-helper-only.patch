@@ -156,7 +156,7 @@ diff --git a/src/playback.ts b/src/playback.ts
    });
    if (body?.failureType) {
      const code = String(body.failureType);
-@@ -164,204 +127,19 @@
+@@ -164,204 +127,18 @@
    return hex(match.key);
  }
  
@@ -374,7 +374,6 @@ diff --git a/src/playback.ts b/src/playback.ts
 -  }
 -  return { url: await serve(song.media, song.key), type: "aac", quality: "high", bitRate: 256000 };
 -}
-+export { soundCheck } from "./soundcheck.ts";
 diff --git a/helper/main.go b/helper/main.go
 --- a/helper/main.go
 +++ b/helper/main.go
