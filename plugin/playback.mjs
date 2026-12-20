@@ -5,13 +5,8 @@ import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
 const cacheKey = "appleMusicPlaybackCache";
-const legacyKeys = ["mediaUserToken", "resolved", "devToken", "quality", "lossless", "wrapperAccount", "storefront"];
 const cacheLimit = 3000;
 let playback;
-
-function clearLegacyStorage() {
-  for (const key of legacyKeys) host.storage.remove(key);
-}
 
 export function resetPlayback() {
   const previous = playback;
@@ -19,22 +14,27 @@ export function resetPlayback() {
   if (previous?.persistTimer !== undefined) clearTimeout(previous.persistTimer);
   previous?.helper?.process?.kill();
   host.storage.remove(cacheKey);
-  clearLegacyStorage();
 }
 
 onSessionReset(resetPlayback);
 
 function helperProgram() {
-  const x64 = host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64";
+  const x64 =
+    host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64";
   if (host.platform === "windows" && x64) return "bin/amhelper.exe";
-  if (host.platform === "darwin" && host.arch === "arm64") return "bin/amhelper";
+  if (host.platform === "darwin" && host.arch === "arm64")
+    return "bin/amhelper";
   if (host.platform === "darwin" && x64) return "bin/amhelper-macos-x64";
   if (host.platform === "linux" && x64) return "bin/amhelper-linux-x64";
-  throw error("unsupported", "Apple Music playback supports Windows x64, macOS Apple Silicon and Intel, and Linux x64 in this plugin.");
+  throw error(
+    "unsupported",
+    "Apple Music playback supports Windows x64, macOS Apple Silicon and Intel, and Linux x64 in this plugin.",
+  );
 }
 
 function checkAccount(state) {
-  if (playback !== state) throw error("signIn", "The Apple Music account changed.");
+  if (playback !== state)
+    throw error("signIn", "The Apple Music account changed.");
   state.account.check();
 }
 
@@ -46,17 +46,26 @@ async function startHelper(state, attempt, command) {
       child = host.spawn(command, []);
     } catch (cause) {
       // The host reports non-executable files the same way as missing files.
-      if (command === "bin/amhelper.exe" || !host.dir?.startsWith("/") ||
-          cause?.message !== `spawn: ${command} was not found`) {
+      if (
+        command === "bin/amhelper.exe" ||
+        !host.dir?.startsWith("/") ||
+        cause?.message !== `spawn: ${command} was not found`
+      ) {
         throw cause;
       }
-      const repair = host.spawn("/bin/chmod", ["u+x", `${host.dir}/${command}`]);
+      const repair = host.spawn("/bin/chmod", [
+        "u+x",
+        `${host.dir}/${command}`,
+      ]);
       attempt.process = repair;
-      const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 3000); });
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), 3000);
+      });
       const exitCode = await Promise.race([repair.wait(), timeout]);
       clearTimeout(timer);
       checkAccount(state);
-      if (exitCode !== 0) throw new Error("Could not restore playback helper permission");
+      if (exitCode !== 0)
+        throw new Error("Could not restore playback helper permission");
       attempt.process = undefined;
       child = host.spawn(command, []);
     }
@@ -68,12 +77,20 @@ async function startHelper(state, attempt, command) {
     const stopped = child.wait().then(onExit, onExit);
     const uploads = `${host.dataDir}/uploads-${host.crypto.md5(state.account.id)}`;
     child.write(JSON.stringify({ uploads }) + "\n");
-    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); });
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 5000);
+    });
     const line = await Promise.race([child.readLine(), stopped, timeout]);
     checkAccount(state);
     const hello = line ? JSON.parse(line) : null;
-    if (state.helper !== attempt || !Number.isInteger(hello?.port) || hello.port < 1 ||
-        hello.port > 65535 || typeof hello.secret !== "string" || !/^[0-9a-f]{32}$/.test(hello.secret)) {
+    if (
+      state.helper !== attempt ||
+      !Number.isInteger(hello?.port) ||
+      hello.port < 1 ||
+      hello.port > 65535 ||
+      typeof hello.secret !== "string" ||
+      !/^[0-9a-f]{32}$/.test(hello.secret)
+    ) {
       throw new Error("Invalid playback helper handshake");
     }
     return `http://127.0.0.1:${hello.port}/${hello.secret}`;
@@ -84,9 +101,15 @@ async function startHelper(state, attempt, command) {
     }
     checkAccount(state);
     if (/allow/i.test(cause?.message ?? "")) {
-      throw error("setup", "Allow Apple Music to start programs in its settings, to play songs");
+      throw error(
+        "setup",
+        "Allow Apple Music to start programs in its settings, to play songs",
+      );
     }
-    throw error("setup", "The Apple Music playback helper could not start. Check the plugin's permission to run programs and the helper's executable permission on macOS or Linux.");
+    throw error(
+      "setup",
+      "The Apple Music playback helper could not start. Check the plugin's permission to run programs and the helper's executable permission on macOS or Linux.",
+    );
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -119,16 +142,25 @@ async function register(state, command, path, payload) {
       checkAccount(state);
       if (state.helper !== helper) throw new Error("Playback helper exited");
       if (!response.ok) {
-        throw Object.assign(error("failed", "The Apple Music playback helper could not prepare this song."), {
-          stale: body?.code === "media",
-        });
+        throw Object.assign(
+          error(
+            "failed",
+            "The Apple Music playback helper could not prepare this song.",
+          ),
+          {
+            stale: body?.code === "media",
+          },
+        );
       }
       return { url: `${base}/${path}.m4a`, body };
     } catch (cause) {
       checkAccount(state);
       if (state.helper !== helper && attempt === 0) continue;
       if (cause?.stale === true) throw cause;
-      throw error("failed", "The Apple Music playback helper could not prepare this song.");
+      throw error(
+        "failed",
+        "The Apple Music playback helper could not prepare this song.",
+      );
     }
   }
 }
@@ -148,7 +180,10 @@ function schedulePersistence(state) {
     if (playback !== state) return;
     try {
       state.account.check();
-      host.storage.set(cacheKey, { accountId: state.account.id, songs: [...state.songs] });
+      host.storage.set(cacheKey, {
+        accountId: state.account.id,
+        songs: [...state.songs],
+      });
     } catch {
       // Keep the in-memory cache if the host cannot persist it.
     }
@@ -162,7 +197,9 @@ function streamGain(loudness) {
   const gain = Math.round((-16 - lkfs) * 100) / 100;
   if (!gain) return {};
   const peak = loudness?.peak;
-  return gain > 0 && Number.isFinite(peak) && peak > 0 ? { gain, peak } : { gain };
+  return gain > 0 && Number.isFinite(peak) && peak > 0
+    ? { gain, peak }
+    : { gain };
 }
 
 async function resolveCatalogSong(state, id) {
@@ -187,8 +224,16 @@ async function play(state, command, id) {
       uploadLink(id, state.account.request),
       helperAttempt(state, command).ready,
     ]);
-    const { url, body } = await register(state, command, `upload/${id}`, { url: link });
-    return { url, type: result.type, ...(Number.isSafeInteger(body.size) && body.size > 0 ? { size: body.size } : {}) };
+    const { url, body } = await register(state, command, `upload/${id}`, {
+      url: link,
+    });
+    return {
+      url,
+      type: result.type,
+      ...(Number.isSafeInteger(body.size) && body.size > 0
+        ? { size: body.size }
+        : {}),
+    };
   }
 
   const path = `aac/${id}`;
@@ -221,9 +266,11 @@ export async function stream({ id }) {
   const command = helperProgram();
   if (playback && playback.account.id !== account.id) resetPlayback();
   if (!playback) {
-    clearLegacyStorage();
     const persisted = host.storage.get(cacheKey);
-    const entries = persisted?.accountId === account.id && Array.isArray(persisted.songs) ? persisted.songs : [];
+    const entries =
+      persisted?.accountId === account.id && Array.isArray(persisted.songs)
+        ? persisted.songs
+        : [];
     playback = { account, songs: new Map(entries), pending: new Map() };
   }
   const state = playback;

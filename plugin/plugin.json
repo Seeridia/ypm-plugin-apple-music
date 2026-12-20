@@ -15,8 +15,25 @@
     { "title": "Charts", "page": "charts" }
   ],
   "permissions": {
-    "network": ["music.apple.com", "amp-api.music.apple.com", "play.music.apple.com", "play.itunes.apple.com", "*.itunes.apple.com", "*.mzstatic.com"],
-    "process": ["bin/amhelper", "bin/amhelper-macos-x64", "bin/amhelper.exe", "bin/amhelper-linux-x64", "/bin/chmod"]
+    "network": [
+      "music.apple.com",
+      "amp-api.music.apple.com",
+      "play.music.apple.com",
+      "play.itunes.apple.com",
+      "*.itunes.apple.com",
+      "*.mzstatic.com"
+    ],
+    "process": [
+      "bin/amhelper",
+      "bin/amhelper-macos-x64",
+      "bin/amhelper.exe",
+      "bin/amhelper-linux-x64",
+      "bin/amhelper-native",
+      "bin/amhelper-native-macos-x64",
+      "bin/amhelper-native.exe",
+      "bin/amhelper-native-linux-x64",
+      "/bin/chmod"
+    ]
   },
   "settings": [
     {
@@ -24,13 +41,6 @@
       "label": "Sync listening history",
       "type": "boolean",
       "help": "Send qualified listens from this Apple Music source to Apple. Available in YesPlayMusic 3.1 and later."
-    },
-    {
-      "key": "mediaUserToken",
-      "label": "Media User Token",
-      "type": "password",
-      "help": "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.",
-      "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
     },
     {
       "key": "storefront",
