@@ -1,10 +1,10 @@
 {
   "id": "apple-music-catalog",
   "name": "Apple Music Catalog",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "icon": "icon.png",
   "repository": "https://github.com/Seeridia/ypm-plugin-apple-music",
-  "minAppVersion": "3.0.0",
+  "minAppVersion": "3.2.0",
   "description": "Explore Apple Music, play songs and radio, and browse your library.",
   "main": "index.mjs",
   "playback": "stream",

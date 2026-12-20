@@ -19,7 +19,7 @@ if (!process.argv[2]) {
 }
 const source = resolve(process.argv[2]);
 const root = resolve(import.meta.dirname, "..");
-const plugin = join(root, "plugin");
+const plugin = root;
 const pinned = "b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac";
 const commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], {
   encoding: "utf8",

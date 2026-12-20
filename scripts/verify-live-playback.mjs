@@ -91,8 +91,8 @@ let resetPlayback;
 try {
   // Resolve a fresh song through the same account used by the host.
   storage.delete("appleMusicPlaybackCache");
-  ({ resetPlayback } = await import(new URL("../plugin/playback.mjs", import.meta.url)));
-  const api = await import(new URL("../plugin/index.mjs", import.meta.url));
+  ({ resetPlayback } = await import(new URL("../playback.mjs", import.meta.url)));
+  const api = await import(new URL("../index.mjs", import.meta.url));
   assert.ok(await api.account(), "Expected the existing Apple Music account to stay signed in");
   const result = await api.search({ query: "One More Time", kind: "tracks" });
   const song = result.tracks.find((track) => !track.unavailable);

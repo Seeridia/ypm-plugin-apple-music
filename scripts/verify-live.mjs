@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { publicCatalog } from "../plugin/apple-api.mjs";
+import { publicCatalog } from "../apple-api.mjs";
 
 const storage = new Map();
 globalThis.host = {

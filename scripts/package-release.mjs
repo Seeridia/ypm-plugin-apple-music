@@ -11,7 +11,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const plugin = join(root, "plugin");
+const plugin = root;
 const dist = join(root, "dist");
 const manifest = JSON.parse(
   await readFile(join(plugin, "plugin.json"), "utf8"),

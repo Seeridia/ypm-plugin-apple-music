@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
-import { signOut, stream } from "../plugin/index.mjs";
-import { resetPlayback } from "../plugin/playback.mjs";
+import { signOut, stream } from "../index.mjs";
+import { resetPlayback } from "../playback.mjs";
 
 const developerToken = `test.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.test`;
 const account = {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
-import * as plugin from "../plugin/index.mjs";
+import * as plugin from "../index.mjs";
 
 const publicToken = `x.${Buffer.from(JSON.stringify({ exp: Math.ceil(Date.now() / 1000) + 3600 })).toString("base64url")}.x`;
 const oldSession = { id: "current", userToken: "existing-session", storefront: "cn" };

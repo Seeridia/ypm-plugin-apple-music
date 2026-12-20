@@ -2,13 +2,13 @@
 
 ## Apple Music 图标
 
-`plugin/icon.png` 来自 [Apple Music 的 App Store 页面](https://apps.apple.com/us/app/apple-music/id1108187390)对应的 [Apple 图标资源](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/d5/45/38/d5453893-7719-0067-ed45-1de44d0d8eb9/musicValkyrie-0-0-1x_U007epad-0-1-0-85-220.png/512x512bb.jpg)，转换为 256×256 PNG 用于标识音乐来源。图标和 Apple Music 商标归 Apple Inc. 所有，图标不在插件的 AGPL 许可范围内。
+`icon.png` 来自 [Apple Music 的 App Store 页面](https://apps.apple.com/us/app/apple-music/id1108187390)对应的 [Apple 图标资源](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/d5/45/38/d5453893-7719-0067-ed45-1de44d0d8eb9/musicValkyrie-0-0-1x_U007epad-0-1-0-85-220.png/512x512bb.jpg)，转换为 256×256 PNG 用于标识音乐来源。图标和 Apple Music 商标归 Apple Inc. 所有，图标不在插件的 AGPL 许可范围内。
 
 ## MyGo Apple Music
 
-播放模块 `plugin/mygo-playback.mjs`、播放助手 `plugin/bin/amhelper*` 基于 [MyGo Apple Music b5e4f25](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，采用 AGPL-3.0-only。对应源码为该版本的 `src/playback.ts`、其依赖及 `helper/`。本仓库的 `patches/mygo-helper-only.patch` 保留 TypeScript 的 AAC 和个人上传解析，并将播放 Go 助手的入口限定为 AAC 和上传路由。
+播放模块 `mygo-playback.mjs`、播放助手 `bin/amhelper*` 基于 [MyGo Apple Music b5e4f25](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，采用 AGPL-3.0-only。对应源码为该版本的 `src/playback.ts`、其依赖及 `helper/`。本仓库的 `patches/mygo-helper-only.patch` 保留 TypeScript 的 AAC 和个人上传解析，并将播放 Go 助手的入口限定为 AAC 和上传路由。
 
-账号登录使用 YesPlayMusic 提供的 `host.webSignIn`，播放生命周期由 `plugin/account.mjs`、`plugin/playback.mjs` 和四个平台的 `plugin/bin/amhelper*` 管理。
+账号登录使用 YesPlayMusic 提供的 `host.webSignIn`，播放生命周期由 `account.mjs`、`playback.mjs` 和四个平台的 `bin/amhelper*` 管理。
 
 重建时，检出上述播放源码的完整提交并保持上游已跟踪文件无修改，在该源码目录运行 `npm ci`，再在本仓库运行 `node scripts/build-mygo-playback.mjs /path/to/mygo-music-apple-music`。可用环境变量 `GO_BINARY` 指定 Go 可执行文件路径。构建脚本在系统临时目录的播放源码副本应用补丁，校验固定提交，然后以 `CGO_ENABLED=0`、`-trimpath`、`-ldflags=-s -w -buildid=` 构建 Windows x64、macOS Apple Silicon、macOS Intel 和 Linux x64 的播放 helper。全部目标均成功后才更新仓库中的产物。构建期间只修改临时源码副本。运行插件不需要安装 Go。
 
